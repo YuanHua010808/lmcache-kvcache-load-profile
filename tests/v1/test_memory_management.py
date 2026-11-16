@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Standard
+from unittest.mock import Mock, patch
+import ctypes
 import threading
 import time
 
@@ -23,6 +25,7 @@ from lmcache.v1.memory_management import (
     BytesBufferMemoryObj,
     MemoryFormat,
     MemoryObjMetadata,
+    PinnedAllocFree,
     TensorMemoryObj,
     _allocate_cpu_memory,
     _free_cpu_memory,
@@ -1316,3 +1319,63 @@ class TestSetUsedSize:
         # Should not raise; should not change get_size.
         buf.set_used_size(1)
         assert buf.get_size() == 3
+
+
+@pytest.mark.no_shared_allocator
+def test_external_arena_uses_matching_owner_for_allocation_and_close() -> None:
+    """MixedMemoryAllocator aliases the supplied arena and frees it once."""
+    backing = ctypes.create_string_buffer(16384 + 4096)
+    ptr = (ctypes.addressof(backing) + 4095) & ~4095
+    allocate = Mock(return_value=ptr)
+    release = Mock()
+    provider = PinnedAllocFree(allocate, (), release, ())
+    with patch.object(torch_dev, "is_available", return_value=False):
+        allocator = MixedMemoryAllocator(16384, pinned_alloc_free=provider)
+        try:
+            assert allocator.buffer.data_ptr() == ptr
+            allocator.buffer[0] = 37
+            assert ctypes.c_uint8.from_address(ptr).value == 37
+            obj = allocator.allocate(torch.Size([1024]), torch.uint8)
+            assert obj is not None
+            assert ptr <= obj.tensor.data_ptr() < ptr + 16384
+            allocator.free(obj)
+        finally:
+            allocator.close()
+        allocator.close()
+    allocate.assert_called_once_with()
+    release.assert_called_once_with(ptr)
+
+
+@pytest.mark.no_shared_allocator
+def test_external_arena_close_can_retry_failed_owner_cleanup() -> None:
+    """Failed unregistration must not mark the arena as successfully freed."""
+    backing = ctypes.create_string_buffer(16384 + 4096)
+    ptr = (ctypes.addressof(backing) + 4095) & ~4095
+    release = Mock(side_effect=[RuntimeError("unregister failed"), None])
+    provider = PinnedAllocFree(lambda: ptr, (), release, ())
+    with patch.object(torch_dev, "is_available", return_value=False):
+        allocator = MixedMemoryAllocator(16384, pinned_alloc_free=provider)
+        with pytest.raises(RuntimeError, match="unregister failed"):
+            allocator.close()
+        allocator.close()
+        allocator.close()
+    assert release.call_count == 2
+
+
+@pytest.mark.no_shared_allocator
+def test_external_arena_is_released_if_pool_initialization_fails() -> None:
+    """A failed allocator constructor must release its registered arena."""
+    backing = ctypes.create_string_buffer(16384 + 4096)
+    ptr = (ctypes.addressof(backing) + 4095) & ~4095
+    release = Mock()
+    provider = PinnedAllocFree(lambda: ptr, (), release, ())
+    with (
+        patch.object(torch_dev, "is_available", return_value=False),
+        patch(
+            "lmcache.v1.memory_allocators.mixed_memory_allocator.TensorMemoryAllocator",
+            side_effect=RuntimeError("pool initialization failed"),
+        ),
+        pytest.raises(RuntimeError, match="pool initialization failed"),
+    ):
+        MixedMemoryAllocator(16384, pinned_alloc_free=provider)
+    release.assert_called_once_with(ptr)

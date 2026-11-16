@@ -21,6 +21,7 @@ from lmcache.v1.memory_management import (
     MemoryAllocatorInterface,
     MemoryFormat,
     MemoryObj,
+    PinnedAllocFree,
     TensorMemoryObj,
 )
 import lmcache.v1.memory_management as memory_management
@@ -33,15 +34,22 @@ class MixedMemoryAllocator(MemoryAllocatorInterface):
     """
 
     def __init__(
-        self, size: int, use_paging: bool = False, use_hugepages: bool = False, **kwargs
+        self,
+        size: int,
+        use_paging: bool = False,
+        use_hugepages: bool = False,
+        pinned_alloc_free: PinnedAllocFree | None = None,
+        **kwargs,
     ) -> None:
         """
         :param int size: The size of the pinned memory in bytes.
         :param bool use_hugepages: Whether to use hugepages.
+        :param pinned_alloc_free: Optional external arena allocation/free owner.
         """
 
         self.numa_mapping = kwargs.get("numa_mapping", None)
         self.use_hugepages = use_hugepages
+        self.pinned_alloc_free = pinned_alloc_free
         self.align_bytes = kwargs.get("align_bytes", AddressManager.ALIGN_BYTES)
         if self.align_bytes <= 0 or self.align_bytes & (self.align_bytes - 1) != 0:
             raise ValueError("align_bytes must be a positive power of two")
@@ -57,35 +65,53 @@ class MixedMemoryAllocator(MemoryAllocatorInterface):
 
         self.size = size
 
+        if pinned_alloc_free is not None and (
+            self.shm_name or use_hugepages or self.numa_mapping
+        ):
+            raise ValueError(
+                "External allocation cannot be combined with SHM, hugepages, "
+                "or a separate NUMA mapping"
+            )
+
         self.buffer = memory_management._allocate_cpu_memory(
-            size, self.numa_mapping, self.shm_name, use_hugepages=use_hugepages
+            size,
+            self.numa_mapping,
+            self.shm_name,
+            use_hugepages=use_hugepages,
+            pinned_alloc_free=pinned_alloc_free,
         )
 
         self._unregistered = False
 
-        self.pin_allocator: MemoryAllocatorInterface
-        if use_paging:
-            assert "shapes" in kwargs, (
-                "shapes must be specified for paged memory allocator"
-            )
-            assert "dtypes" in kwargs, (
-                "dtypes must be specified for paged memory allocator"
-            )
-            assert "fmt" in kwargs, "fmt must be specified for paged memory allocator"
-            self.pin_allocator = PagedTensorMemoryAllocator(
-                tensor=self.buffer,
-                shapes=kwargs["shapes"],
-                dtypes=kwargs["dtypes"],
-                fmt=kwargs["fmt"],
-            )
-        else:
-            self.pin_allocator = TensorMemoryAllocator(
-                self.buffer, align_bytes=self.align_bytes
-            )
+        try:
+            self.pin_allocator: MemoryAllocatorInterface
+            if use_paging:
+                assert "shapes" in kwargs, (
+                    "shapes must be specified for paged memory allocator"
+                )
+                assert "dtypes" in kwargs, (
+                    "dtypes must be specified for paged memory allocator"
+                )
+                assert "fmt" in kwargs, (
+                    "fmt must be specified for paged memory allocator"
+                )
+                self.pin_allocator = PagedTensorMemoryAllocator(
+                    tensor=self.buffer,
+                    shapes=kwargs["shapes"],
+                    dtypes=kwargs["dtypes"],
+                    fmt=kwargs["fmt"],
+                )
+            else:
+                self.pin_allocator = TensorMemoryAllocator(
+                    self.buffer, align_bytes=self.align_bytes
+                )
 
-        self.host_mem_lock = threading.Lock() if not use_paging else nullcontext()
+            self.host_mem_lock = threading.Lock() if not use_paging else nullcontext()
 
-        self.buffer_allocator = BufferAllocator("cpu")
+            self.buffer_allocator = BufferAllocator("cpu")
+        except Exception:
+            self.close()
+            raise
 
     @_lmcache_nvtx_annotate
     def allocate(
@@ -257,6 +283,7 @@ class MixedMemoryAllocator(MemoryAllocatorInterface):
                 self.numa_mapping,
                 self.shm_name,
                 use_hugepages=self.use_hugepages,
+                pinned_alloc_free=self.pinned_alloc_free,
             )
             self._unregistered = True
 

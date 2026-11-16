@@ -16,6 +16,7 @@ from lmcache.v1.memory_management import (
     MemoryAllocatorInterface,
     MemoryObj,
 )
+from lmcache.v1.mooncake_memory_provider import create_mooncake_pinned_alloc_free
 
 logger = init_logger(__name__)
 
@@ -51,6 +52,23 @@ def create_memory_allocator(config: L1MemoryManagerConfig) -> MemoryAllocatorInt
     Returns:
         MemoryAllocatorInterface: An instance of a memory allocator.
     """
+    if config.allocator != "default":
+        provider = create_mooncake_pinned_alloc_free(
+            config.size_in_bytes,
+            allocator=config.allocator,
+            numa_node=config.numa_node,
+        )
+        logger.info(
+            "Allocating Mooncake L1 arena: allocator=%s, size=%d, numa_node=%d",
+            config.allocator,
+            config.size_in_bytes,
+            config.numa_node,
+        )
+        return MixedMemoryAllocator(
+            config.size_in_bytes,
+            align_bytes=config.align_bytes,
+            pinned_alloc_free=provider,
+        )
     if config.use_lazy:
         logger.debug(
             "use lazy memory allocator, init size is %d bytes, "

@@ -109,3 +109,77 @@ etc.), see `Mooncake <https://github.com/kvcache-ai/Mooncake>`_ .
 - If Mooncake RDMA initialization fails at adapter creation time, verify that
   LMCache L1 memory is enabled and that the descriptor has a non-zero pointer
   and size.
+
+External Mooncake L1 arenas on Ascend
+------------------------------------
+
+Use an external Mooncake Host-memory allocator when the default Ascend
+``aclrtMallocHost`` allocation cannot be registered with the RDMA NIC.
+The arena is allocated through Mooncake, pinned and mapped using
+``aclrtHostRegisterV2``, and then preregistered for RDMA by the L2 adapter.
+LMCache-Ascend queries ``aclrtHostGetDevicePointer`` and publishes the device
+address to the MP block-transfer ops; Host and device addresses need not match.
+
+Rebuild/install both LMCache and LMCache-Ascend from the matching source trees.
+The Ascend native extension must provide ``forget_mapping``. CANN must export
+``aclrtHostRegisterV2``, ``aclrtHostGetDevicePointer``, and
+``aclrtHostUnregister``.
+
+The current Mooncake HugeTLB callbacks require ``USE_NOF=ON`` and either
+``USE_ASCEND=ON`` or ``USE_ASCEND_DIRECT=ON``. They initialize SPDK and register
+external memory with SPDK, even when the L2 protocol is RDMA. Reserve enough
+2 MiB HugeTLB pages on the chosen NUMA nodes for the L1 arena, SPDK, and other
+users. The allocator does not fall back to ordinary pages.
+
+.. code-block:: bash
+
+    lmcache server \
+      --host 0.0.0.0 --port 6555 --http-port 8081 \
+      --supported-transfer-mode lmcache_driven \
+      --chunk-size 256 --l1-size-gb 64 --eviction-policy LRU \
+      --no-l1-use-lazy --shm-name "" \
+      --l1-allocator mooncake_mmap_huge2m \
+      --l2-adapter '{
+        "type": "mooncake_store",
+        "local_hostname": "192.168.49.105",
+        "metadata_server": "http://192.168.49.105:8080/metadata",
+        "master_server_addr": "192.168.49.105:50051",
+        "protocol": "rdma",
+        "local_buffer_size": "0",
+        "global_segment_size": "5gb"
+      }'
+
+``--l1-allocator`` accepts:
+
+- ``default``: Existing allocation behavior (the default).
+- ``mooncake_mmap_huge2m``: A HugeTLB arena, optionally placed using
+  ``--l1-numa-node N``. The default node value is ``-1``.
+- ``mooncake_mmap_huge2m_numa``: A contiguous virtual arena divided across nodes
+  in ``MC_NOF_HOST_NUMA_NODES``. A configured NUMA node is rotated to the first
+  region; ``-1`` preserves the environment's order.
+- ``mooncake``: The one-argument Mooncake allocator callback retained for
+  baseline compatibility. In the current Ascend/NoF Mooncake build this also
+  uses the HugeTLB implementation, without an explicit NUMA-node argument.
+
+External arenas require eager allocation and disabled POSIX SHM. They cannot
+be combined with ``--l1-use-hugepages``, Device-DAX, or a GDS L1. The existing
+``--l1-use-hugepages`` flag selects the platform allocator, not this provider.
+For tagged L1 configuration the equivalent fields are:
+
+.. code-block:: json
+
+    {
+      "type": "DRAM",
+      "tag": "cache",
+      "size_gb": 64,
+      "use_lazy": false,
+      "shm_name": "",
+      "allocator": "mooncake_mmap_huge2m",
+      "numa_node": -1,
+      "eviction": {"eviction_policy": "LRU"}
+    }
+
+Use ``--l1-manager`` with this JSON instead of the legacy L1 size/allocator flags.
+Wait for server readiness before starting vLLM. Validate an actual L2 write and
+subsequent L2 retrieval on Ascend, including output correctness; successful
+startup alone does not validate the DMA data path.

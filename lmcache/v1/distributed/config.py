@@ -311,8 +311,52 @@ class L1MemoryManagerConfig:
     devdax_size_in_bytes: int = 0
     """ Optional Device-DAX overflow size for hybrid DRAM + DAX L1. """
 
+    allocator: str = "default"
+    """Arena owner: default or a Mooncake external Host-memory allocator."""
+
+    numa_node: int = -1
+    """Mooncake mmap NUMA node; -1 preserves the allocator's configured policy."""
+
     def __post_init__(self):
         self.init_size_in_bytes = min(self.init_size_in_bytes, self.size_in_bytes)
+
+        if self.allocator not in (
+            "default",
+            "mooncake",
+            "mooncake_mmap_huge2m",
+            "mooncake_mmap_huge2m_numa",
+        ):
+            raise ValueError(f"Unsupported L1 allocator: {self.allocator}")
+        if (
+            isinstance(self.numa_node, bool)
+            or not isinstance(self.numa_node, int)
+            or not -1 <= self.numa_node < 2**31
+        ):
+            raise ValueError("L1 numa_node must be -1 or a non-negative int32")
+        if self.allocator in ("default", "mooncake") and self.numa_node != -1:
+            raise ValueError("Explicit L1 numa_node requires a Mooncake mmap allocator")
+        if self.allocator != "default":
+            if self.use_lazy or self.shm_name:
+                raise ValueError(
+                    'Mooncake L1 allocation requires --no-l1-use-lazy and --shm-name ""'
+                )
+            if self.use_hugepages or self.devdax_path:
+                raise ValueError(
+                    "Mooncake L1 allocation cannot use l1-use-hugepages or Device-DAX"
+                )
+            if (
+                self.size_in_bytes <= 0
+                or self.size_in_bytes % os.sysconf("SC_PAGESIZE")
+            ):
+                raise ValueError("Mooncake L1 size must be positive and page aligned")
+            if (
+                self.align_bytes <= 0
+                or self.align_bytes & (self.align_bytes - 1)
+                or self.align_bytes > 2 * 1024 * 1024
+            ):
+                raise ValueError(
+                    "Mooncake L1 alignment must be a power of two <= 2 MiB"
+                )
 
         if self.devdax_path is not None:
             self.devdax_path = self.devdax_path.strip()
@@ -517,7 +561,14 @@ class DRAML1ManagerConfig(L1ManagerConfig):
             defaults,
             read_ttl,
             write_ttl,
-            {"use_lazy", "init_size_gb", "shm_name", "use_hugepages"},
+            {
+                "use_lazy",
+                "init_size_gb",
+                "shm_name",
+                "use_hugepages",
+                "allocator",
+                "numa_node",
+            },
         )
         use_lazy = _l1_bool(values, "use_lazy", True)
         hugepages = _l1_bool(values, "use_hugepages", False)
@@ -532,6 +583,8 @@ class DRAML1ManagerConfig(L1ManagerConfig):
             init_size_in_bytes=int(_l1_number(values, "init_size_gb", 20) * (1 << 30)),
             shm_name=shm_name,
             use_hugepages=hugepages,
+            allocator=cast(str, values.get("allocator", "default")),
+            numa_node=cast(int, values.get("numa_node", -1)),
         )
         if hugepages:
             _check_hugepage_availability(config.memory_config.size_in_bytes)
@@ -814,6 +867,26 @@ def add_storage_manager_args(
         help="Whether to use lazy loading for L1 memory. (Default is True)",
     )
     memory_group.add_argument(
+        "--l1-allocator",
+        choices=(
+            "default",
+            "mooncake",
+            "mooncake_mmap_huge2m",
+            "mooncake_mmap_huge2m_numa",
+        ),
+        default="default",
+        help=(
+            "L1 arena allocator. Mooncake allocators require --no-l1-use-lazy "
+            'and --shm-name ""; they never fall back to the default allocator.'
+        ),
+    )
+    memory_group.add_argument(
+        "--l1-numa-node",
+        type=int,
+        default=-1,
+        help="NUMA node for a Mooncake mmap allocator (-1 uses its configured policy).",
+    )
+    memory_group.add_argument(
         "--l1-init-size-gb",
         type=int,
         default=20,
@@ -1026,6 +1099,8 @@ def parse_args_to_config(
             args.l1_size_gb is not None
             or args.gds_l1_path is not None
             or args.l1_devdax_path is not None
+            or getattr(args, "l1_allocator", "default") != "default"
+            or getattr(args, "l1_numa_node", -1) != -1
         ):
             raise ValueError("Use either --l1-manager or legacy L1 flags")
         classes: dict[
@@ -1098,6 +1173,8 @@ def parse_args_to_config(
             align_bytes=args.l1_align_bytes,
             use_hugepages=use_hugepages,
             devdax_path=args.l1_devdax_path,
+            allocator=getattr(args, "l1_allocator", "default"),
+            numa_node=getattr(args, "l1_numa_node", -1),
         )
     else:
         memory_config = L1MemoryManagerConfig(
@@ -1108,10 +1185,14 @@ def parse_args_to_config(
             shm_name=shm_name,
             use_hugepages=use_hugepages,
             devdax_path=args.l1_devdax_path,
+            allocator=getattr(args, "l1_allocator", "default"),
+            numa_node=getattr(args, "l1_numa_node", -1),
         )
 
     gds_l1_config: GdsL1Config | None = None
     if getattr(args, "gds_l1_path", None):
+        if memory_config.allocator != "default":
+            raise ValueError("Mooncake Host allocation cannot be used for a GDS L1")
         # --l1-size-gb is the single L1 size flag; under GDS it sizes the slab.
         gds_l1_config = GdsL1Config(
             file_location=args.gds_l1_path,

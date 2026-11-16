@@ -575,11 +575,13 @@ def _allocate_cpu_memory(
     numa_mapping: Optional[NUMAMapping] = None,
     shm_name: Optional[str] = None,
     use_hugepages: bool = False,
+    pinned_alloc_free: PinnedAllocFree | None = None,
 ) -> torch.Tensor:
+    """Allocate a CPU arena, optionally using an external owner's callbacks."""
     if size == 0:
         return torch.empty(0, dtype=torch.uint8)
 
-    resolved = _resolve_pinned_alloc_free(
+    resolved = pinned_alloc_free or _resolve_pinned_alloc_free(
         numa_mapping,
         shm_name,
         size,
@@ -614,9 +616,13 @@ def _allocate_cpu_memory(
                 )
         raise
 
-    array_type = ctypes.c_uint8 * size
-    buf = array_type.from_address(ptr)
-    buffer = torch.frombuffer(buf, dtype=torch.uint8)
+    try:
+        array_type = ctypes.c_uint8 * size
+        buf = array_type.from_address(ptr)
+        buffer = torch.frombuffer(buf, dtype=torch.uint8)
+    except (ValueError, RuntimeError, MemoryError):
+        resolved.free(ptr)
+        raise
 
     return buffer
 
@@ -627,11 +633,13 @@ def _free_cpu_memory(
     numa_mapping: Optional[NUMAMapping] = None,
     shm_name: Optional[str] = None,
     use_hugepages: bool = False,
+    pinned_alloc_free: PinnedAllocFree | None = None,
 ) -> None:
+    """Synchronize and free an arena through its original allocation owner."""
     if torch_dev.is_available():
         torch_dev.synchronize()
 
-    resolved = _resolve_pinned_alloc_free(
+    resolved = pinned_alloc_free or _resolve_pinned_alloc_free(
         numa_mapping,
         shm_name,
         size,
