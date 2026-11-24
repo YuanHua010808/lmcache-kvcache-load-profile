@@ -15,8 +15,10 @@ The provider dynamically loads Mooncake only when selected. Its callbacks use
 the existing Mooncake ABI, including the optional int32 NUMA argument. It does
 not register RDMA itself: `L1MemoryDesc` still exposes the complete arena to
 `MooncakeStoreL2Adapter`, which owns RDMA registration and its rollback.
-The current HugeTLB callbacks also require the Mooncake NoF/SPDK build options;
-this is a dependency of those callbacks, not a requirement of RDMA itself.
+The HugeTLB callbacks require Mooncake `USE_NOF=ON` and `USE_HUGEPAGE=ON`.
+The latter selects the registered mmap allocator independently of accelerator
+transport options. A Host/RDMA build leaves `USE_ASCEND` and
+`USE_ASCEND_DIRECT` off; LMCache-Ascend still owns local ACL registration.
 
 On NPU the provider delegates accelerator registration to
 `lmcache_ascend.host_memory.HostMemoryRegistrar`. That owner calls

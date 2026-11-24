@@ -43,7 +43,8 @@ class MooncakeConnector : public ConnectorBase<WorkerMooncakeConn> {
  public:
   MooncakeConnector(ConfigDict config, int num_workers,
                     L1RegistrationConfig l1_registration = {},
-                    WorkerPoolConfig worker_pool_config = {});
+                    WorkerPoolConfig worker_pool_config = {},
+                    size_t replica_num = 1, size_t nof_replica_num = 0);
   ~MooncakeConnector() override;
 
  protected:
@@ -85,6 +86,7 @@ class MooncakeConnector : public ConnectorBase<WorkerMooncakeConn> {
   ConfigDict config_;
   L1RegistrationConfig l1_registration_;
   size_t preregistered_block_size_{0};
+  mooncake::ReplicateConfig replicate_config_;
 };
 
 }  // namespace connector

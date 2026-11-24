@@ -104,7 +104,7 @@ def create_mooncake_pinned_alloc_free(
     if alloc_addr == 0 or free_addr == 0:
         raise RuntimeError(
             f"Mooncake allocator {allocator} is unavailable; build Mooncake with "
-            "USE_NOF and USE_ASCEND or USE_ASCEND_DIRECT"
+            "USE_NOF=ON and USE_HUGEPAGE=ON"
         )
 
     registrar: HostMemoryRegistrar

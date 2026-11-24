@@ -39,6 +39,8 @@ _LMCACHE_ONLY_KEYS = {
     "num_workers",
     "eviction",
     "per_op_workers",
+    "replica_num",
+    "nof_replica_num",
 }
 
 
@@ -48,10 +50,9 @@ class MooncakeStoreL2AdapterConfig(L2AdapterConfigBase):
 
     ``setup_config`` is a string-to-string dict forwarded
     **as-is** to mooncake's
-    ``RealClient::setup_internal(ConfigDict)``.
-    LMCache does NOT interpret, validate, or fill in
-    defaults for any mooncake keys — that is mooncake's
-    responsibility.
+    ``RealClient::setup_internal(ConfigDict)``. Replica
+    counts are per-write options and are passed separately
+    to Mooncake's ``ReplicateConfig``.
 
     Fields:
         setup_config: Mooncake SDK configuration forwarded
@@ -63,6 +64,8 @@ class MooncakeStoreL2AdapterConfig(L2AdapterConfigBase):
             (``"lookup"``, ``"retrieve"``, ``"store"``,
             ``"delete"``) to dedicated worker counts.  Ops
             not mentioned use the shared ``num_workers`` pool.
+        replica_num: Requested in-memory replicas per write (default 1).
+        nof_replica_num: Requested NoF SSD replicas per write (default 0).
     """
 
     def __init__(
@@ -70,21 +73,34 @@ class MooncakeStoreL2AdapterConfig(L2AdapterConfigBase):
         setup_config: dict[str, str],
         num_workers: int = 4,
         per_op_workers: dict[str, int] | None = None,
+        replica_num: int = 1,
+        nof_replica_num: int = 0,
     ):
         super().__init__()
         self.num_workers = L2AdapterConfigBase._validate_num_workers(num_workers)
         self.per_op_workers = L2AdapterConfigBase._validate_per_op_workers(
             per_op_workers
         )
+        self.replica_num = self._validate_replica_count("replica_num", replica_num)
+        self.nof_replica_num = self._validate_replica_count(
+            "nof_replica_num", nof_replica_num
+        )
+        if self.replica_num == 0 and self.nof_replica_num == 0:
+            raise ValueError("replica_num and nof_replica_num cannot both be zero")
         self.setup_config: dict[str, str] = dict(setup_config)
+
+    @staticmethod
+    def _validate_replica_count(name: str, value: object) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"{name} must be a non-negative integer")
+        return value
 
     @classmethod
     def from_dict(cls, d: dict[str, object]) -> "MooncakeStoreL2AdapterConfig":
         """Construct a config from a raw configuration dict.
 
-        LMCache-only keys (``type``, ``num_workers``, ``eviction``,
-        ``per_op_workers``) are consumed locally.  All other keys are
-        forwarded to mooncake as string values.
+        LMCache-only keys and write replication counts are consumed locally.
+        Mooncake setup keys are forwarded as string values.
 
         Args:
             d: Raw configuration dict (typically from JSON/CLI).
@@ -93,10 +109,11 @@ class MooncakeStoreL2AdapterConfig(L2AdapterConfigBase):
             A validated ``MooncakeStoreL2AdapterConfig``.
 
         Raises:
-            ValueError: If ``num_workers`` or ``per_op_workers`` values
-                are invalid.
+            ValueError: If worker counts or replica counts are invalid.
         """
         num_workers = cast(int, d.get("num_workers", 4))  # validated in __init__
+        replica_num = cast(int, d.get("replica_num", 1))
+        nof_replica_num = cast(int, d.get("nof_replica_num", 0))
 
         per_op_workers = L2AdapterConfigBase._parse_per_op_workers_from_dict(d)
         # Everything except LMCache-only keys is
@@ -112,13 +129,15 @@ class MooncakeStoreL2AdapterConfig(L2AdapterConfigBase):
             setup_config=setup,
             num_workers=num_workers,
             per_op_workers=per_op_workers,
+            replica_num=replica_num,
+            nof_replica_num=nof_replica_num,
         )
 
     @classmethod
     def help(cls) -> str:
         return (
             "Mooncake Store L2 adapter config.\n"
-            "All keys except LMCache-only keys are "
+            "Mooncake setup keys are "
             "forwarded as-is to mooncake's "
             "setup_internal(ConfigDict).\n"
             "When protocol=rdma, LMCache must provide "
@@ -133,7 +152,12 @@ class MooncakeStoreL2AdapterConfig(L2AdapterConfigBase):
             "dict mapping lane keys to dedicated worker "
             "counts. Valid keys: lookup, retrieve, "
             "store, delete. Ops not mentioned use the "
-            "shared num_workers pool."
+            "shared num_workers pool.\n"
+            "- replica_num (int): Number of in-memory replicas "
+            "requested per object (default 1, >=0).\n"
+            "- nof_replica_num (int): Number of NoF SSD replicas "
+            "requested per object (default 0, >=0). At least one "
+            "replica count must be positive."
         )
 
 
@@ -199,12 +223,17 @@ def _create_mooncake_store_l2_adapter(
         num_workers=config.num_workers,
         l1_registration=l1_registration,
         per_op_workers=config.per_op_workers,
+        replica_num=config.replica_num,
+        nof_replica_num=config.nof_replica_num,
     )
     logger.info(
         "Created Mooncake Store L2 adapter "
-        "(workers=%d, per_op_workers=%s, preregister_l1_memory=%s)",
+        "(workers=%d, per_op_workers=%s, replica_num=%d, "
+        "nof_replica_num=%d, preregister_l1_memory=%s)",
         config.num_workers,
         config.per_op_workers,
+        config.replica_num,
+        config.nof_replica_num,
         l1_registration.enabled and l1_registration.size > 0,
     )
     return NativeConnectorL2Adapter(native_client)

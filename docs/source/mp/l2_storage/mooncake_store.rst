@@ -56,10 +56,20 @@ If the Mooncake headers are not installed in the system include path
   shared ``num_workers`` pool.  There is no requirement to set all
   keys — you can configure only the lanes that need dedicated pools.
 
+- ``replica_num``: Number of in-memory replicas requested per stored object
+  (default ``1``, must be >= 0).
+
+- ``nof_replica_num``: Number of NoF SSD replicas requested per stored object
+  (default ``0``, must be >= 0). At least one of ``replica_num`` and
+  ``nof_replica_num`` must be greater than zero. Set ``replica_num`` to ``0``
+  to request NoF-only storage, or ``nof_replica_num`` to ``0`` to request
+  memory-only replication.
+
 **Mooncake fields:**
 
 All other keys in the JSON config (except ``type``, ``num_workers``,
-``per_op_workers``, and ``eviction``) are forwarded **as-is** to Mooncake's
+``per_op_workers``, ``replica_num``, ``nof_replica_num``, and ``eviction``)
+are forwarded **as-is** to Mooncake's
 ``setup_internal(ConfigDict)``.  Refer to the
 `Mooncake documentation <https://github.com/kvcache-ai/Mooncake>`_
 for available setup keys (e.g., ``local_hostname``,
@@ -74,6 +84,8 @@ for available setup keys (e.g., ``local_hostname``,
     --l2-adapter '{
       "type": "mooncake_store",
       "num_workers": 4,
+      "replica_num": 1,
+      "nof_replica_num": 1,
       "local_hostname": "node01",
       "metadata_server": "http://localhost:8080/metadata",
       "master_server_addr": "localhost:50051",
@@ -125,8 +137,9 @@ The Ascend native extension must provide ``forget_mapping``. CANN must export
 ``aclrtHostRegisterV2``, ``aclrtHostGetDevicePointer``, and
 ``aclrtHostUnregister``.
 
-The current Mooncake HugeTLB callbacks require ``USE_NOF=ON`` and either
-``USE_ASCEND=ON`` or ``USE_ASCEND_DIRECT=ON``. They initialize SPDK and register
+The Mooncake HugeTLB callbacks require ``USE_NOF=ON`` and
+``USE_HUGEPAGE=ON``. Leave ``USE_ASCEND`` and ``USE_ASCEND_DIRECT`` disabled
+for a Host-memory/RDMA deployment. The callbacks initialize SPDK and register
 external memory with SPDK, even when the L2 protocol is RDMA. Reserve enough
 2 MiB HugeTLB pages on the chosen NUMA nodes for the L1 arena, SPDK, and other
 users. The allocator does not fall back to ordinary pages.
@@ -158,7 +171,7 @@ users. The allocator does not fall back to ordinary pages.
   in ``MC_NOF_HOST_NUMA_NODES``. A configured NUMA node is rotated to the first
   region; ``-1`` preserves the environment's order.
 - ``mooncake``: The one-argument Mooncake allocator callback retained for
-  baseline compatibility. In the current Ascend/NoF Mooncake build this also
+  baseline compatibility. With ``USE_HUGEPAGE=ON`` this also
   uses the HugeTLB implementation, without an explicit NUMA-node argument.
 
 External arenas require eager allocation and disabled POSIX SHM. They cannot
