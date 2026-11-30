@@ -3,7 +3,7 @@
 # Standard
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, NoReturn, Protocol
+from typing import TYPE_CHECKING, Any, Callable, NoReturn, Protocol, cast
 import enum
 import math
 import os
@@ -38,10 +38,12 @@ from lmcache.v1.multiprocess.custom_types import (
     KV_EVENT_CAPABILITY,
     KV_EVENT_KIND_REMOVED,
     KV_EVENT_KIND_STORED,
+    PREFETCH_STATUS_V2_CAPABILITY,
     BlockAllocationRecord,
     IPCCacheServerKey,
     KVEventBatch,
     KVEventRecord,
+    PrefetchLookupResult,
 )
 from lmcache.v1.multiprocess.futures import MessagingFuture, MessagingStream
 from lmcache.v1.multiprocess.group_view import (
@@ -288,7 +290,7 @@ def get_experimental(
         timeout: Seconds to wait for the server's response.
 
     Returns:
-        Experimental features built into the server (now `transfer_query`).
+        Experimental features and RPC capabilities advertised by the server.
     """
     future = req_client.get_experimental()
     try:
@@ -738,12 +740,12 @@ class LMCacheMPSchedulerAdapter:
         # - _finished_lookup_results: cached chunk count keyed by request_id,
         #   so that repeated calls to check_lookup_result return the same value
         #   even after the server has already popped the job (exactly-once).
-        # - _per_server_hits: {request_id: {server_url: hit_chunks}}.
-        #   Per-server hit counts, used to detect disagreement and free tail locks.
+        # - _per_server_hits: Per-server lookup results, used to detect
+        #   disagreement, attribute hits, and free tail locks.
         self._pending_lookups: set[str] = set()
         self._unacked_lookups: dict[str, _LookupAck] = {}
         self._finished_lookup_results: dict[str, int] = {}
-        self._per_server_hits: dict[str, dict[str, int]] = {}
+        self._per_server_hits: dict[str, dict[str, int | PrefetchLookupResult]] = {}
         # request_id -> server URL -> (in-flight status future, submission time).
         self._lookup_status: dict[
             str, dict[str, tuple[MessagingFuture[Any], float]]
@@ -775,6 +777,11 @@ class LMCacheMPSchedulerAdapter:
                 f"All LMCache servers must share the same chunk_size, got {chunk_sizes}"
             )
         self.lmcache_tokens_per_chunk = unique_sizes.pop()
+        profiling_enabled = os.environ.get("VLLM_PREFILL_LATENCY") == "1"
+        self._prefetch_status_v2 = profiling_enabled and all(
+            PREFETCH_STATUS_V2_CAPABILITY in get_experimental(client, self._mq_timeout)
+            for client in self.req_clients.values()
+        )
 
         if self.lmcache_tokens_per_chunk % vllm_block_size != 0:
             raise ValueError(
@@ -962,7 +969,7 @@ class LMCacheMPSchedulerAdapter:
         First polls, without blocking, whether every server has acknowledged
         the LOOKUP sent by ``maybe_submit_lookup_request``; while any ack is
         outstanding this returns None. Once all servers have acked, polls one
-        outstanding QUERY_PREFETCH_STATUS future per unresolved server without
+        outstanding prefetch status future per unresolved server without
         waiting by default. Setting ``lmcache.mp.nonblocking_lookup_status`` to
         False instead waits for each reply in the current callback. Returns the
         matched token count when the prefetch is complete, or None if still
@@ -1024,8 +1031,11 @@ class LMCacheMPSchedulerAdapter:
         for url in unresolved_urls:
             # Keep the same future until its reply arrives; never restart a poll.
             if url not in futures:
+                client = self.req_clients[url]
                 futures[url] = (
-                    self.req_clients[url].query_prefetch_status(request_id),
+                    client.query_prefetch_status_v2(request_id)
+                    if self._prefetch_status_v2
+                    else client.query_prefetch_status(request_id),
                     time.monotonic(),
                 )
 
@@ -1049,26 +1059,58 @@ class LMCacheMPSchedulerAdapter:
                 return 0
             if r is None:
                 continue
-            per_server[url] = int(r)
+            per_server[url] = r if self._prefetch_status_v2 else int(r)
 
         if len(per_server) < len(self._server_urls):
             return None
 
-        min_chunks = min(per_server.values())
-        max_chunks = max(per_server.values())
+        if self._prefetch_status_v2:
+            tier_results = cast(dict[str, PrefetchLookupResult], per_server)
+            chunk_counts = {
+                url: result.hit_chunks for url, result in tier_results.items()
+            }
+        else:
+            chunk_counts = cast(dict[str, int], per_server)
+        min_chunks = min(chunk_counts.values())
+        max_chunks = max(chunk_counts.values())
         if min_chunks != max_chunks:
             logger.warning(
                 "[req=%s] LMCache hit mismatch across servers: %s → take min=%d",
                 request_id,
-                dict(per_server),
+                chunk_counts,
                 min_chunks,
             )
-            self._free_inconsistent_lookup_locks(request_id, per_server, min_chunks)
+            self._free_inconsistent_lookup_locks(request_id, chunk_counts, min_chunks)
 
         token_count = min_chunks * self.lmcache_tokens_per_chunk
 
         self._finished_lookup_results[request_id] = token_count
         return token_count
+
+    def get_lookup_tier_hits(self, request_id: str) -> tuple[int, bool] | None:
+        """Return tier attribution for a completed lookup before its cleanup.
+
+        Args:
+            request_id: The request ID passed to the lookup.
+
+        Returns:
+            The token length of the prefix every server could serve from L1
+            and whether the L2 contribution is from Mooncake. Returns None
+            when the lookup is unresolved or tier attribution is unavailable.
+        """
+        hit_tokens = self._finished_lookup_results.get(request_id)
+        if not self._prefetch_status_v2 or hit_tokens is None:
+            return None
+        results = cast(
+            dict[str, PrefetchLookupResult], self._per_server_hits[request_id]
+        ).values()
+        hit_chunks = hit_tokens // self.lmcache_tokens_per_chunk
+        l1_hit_chunks = min(result.l1_hit_chunks for result in results)
+        l2_is_mooncake = all(
+            result.l1_hit_chunks >= hit_chunks or result.l2_is_mooncake
+            for result in results
+        )
+        return l1_hit_chunks * self.lmcache_tokens_per_chunk, l2_is_mooncake
 
     def num_blocks_per_chunk(self) -> int:
         """

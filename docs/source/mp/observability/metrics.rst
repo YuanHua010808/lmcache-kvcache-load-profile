@@ -313,6 +313,12 @@ contribute ``0`` tokens to all four token counters, ``0`` keys to both
 key counters, and ``+1`` to
 ``lookups`` / ``lookup_early_exit``, and abandoned lookups contribute to neither.
 
+With a vLLM build that supports tier attribution and starts with
+``VLLM_PREFILL_LATENCY=1``, the MP connector passes the L1 prefix boundary and
+Mooncake Store attribution to vLLM. The vLLM prefill report accounts for
+local prefix hits and external KV loads that succeed. The LMCache counters
+above count lookup outcomes independently.
+
 The ``model_name`` and ``cache_salt`` attributes are captured at lookup
 time from ``IPCCacheServerKey`` so dashboards can compute per-model or
 per-tenant hit rate. ``cache_salt`` can be high-cardinality (one entry

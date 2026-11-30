@@ -582,6 +582,9 @@ class PrefetchResult:
     they are not persisted. Tags name configured L1s for affinity and reporting
     and are the appropriate identity at process boundaries.
     """
+    l2_is_mooncake: bool = False
+    """All L2 loads for this task came from the Mooncake Store."""
+
     _l1_hit_count: int = field(init=False, repr=False, compare=False)
     _l2_hit_count: int = field(init=False, repr=False, compare=False)
 

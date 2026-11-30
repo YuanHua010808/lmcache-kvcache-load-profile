@@ -204,6 +204,18 @@ class PrepareRetrieveResponse:
     context: dict = field(default_factory=dict)
 
 
+PREFETCH_STATUS_V2_CAPABILITY = "prefetch_status_v2"
+
+
+@dataclass(frozen=True)
+class PrefetchLookupResult:
+    """Model-wide prefix bounds in chunks and provenance of its L2 extension."""
+
+    hit_chunks: int
+    l1_hit_chunks: int
+    l2_is_mooncake: bool
+
+
 @dataclass
 class CustomizedSerdeConfig:
     serializer: Callable[[Any], bytes]

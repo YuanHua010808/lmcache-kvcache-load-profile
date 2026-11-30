@@ -21,7 +21,7 @@ from lmcache.v1.distributed.api import (
 from lmcache.v1.distributed.bitmap_ops.fold import fold_unfold_grouped
 from lmcache.v1.mp_observability.event import Event, EventType
 from lmcache.v1.mp_observability.otel_init import register_gauge
-from lmcache.v1.multiprocess.custom_types import IPCCacheServerKey
+from lmcache.v1.multiprocess.custom_types import IPCCacheServerKey, PrefetchLookupResult
 from lmcache.v1.multiprocess.engine_context import MPCacheServerContext
 from lmcache.v1.multiprocess.request_handler import HandlerType, request_handler
 from lmcache.v1.multiprocess.token_hasher import TokenHasher
@@ -336,6 +336,20 @@ class LookupModule:
             0 if the request_id is unknown (already completed and consumed,
             or invalid).
         """
+        result = self.query_prefetch_status_v2(request_id)
+        return None if result is None else result.hit_chunks
+
+    @request_handler(HandlerType.BLOCKING)
+    def query_prefetch_status_v2(self, request_id: str) -> PrefetchLookupResult | None:
+        """Poll and consume the completed lookup, including its tier attribution.
+
+        Args:
+            request_id: The external request ID passed in the lookup key.
+
+        Returns:
+            Prefix bounds in chunks, None if still pending, or a zero-hit
+            result if the ID is unknown or already consumed.
+        """
         with self._prefetch_job_lock:
             job = self._prefetch_jobs.get(request_id)
         if job is None:
@@ -343,7 +357,7 @@ class LookupModule:
                 "Prefetch job for request %s not found (already completed or invalid)",
                 request_id,
             )
-            return 0
+            return PrefetchLookupResult(0, 0, False)
 
         return self._consume_prefetch_result(job)
 
@@ -528,7 +542,9 @@ class LookupModule:
         with self._prefetch_job_lock:
             self._prefetch_jobs[job.request_id] = job
 
-    def _consume_prefetch_result(self, job: _PrefetchJob) -> int | None:
+    def _consume_prefetch_result(
+        self, job: _PrefetchJob
+    ) -> PrefetchLookupResult | None:
         """Hand a finished prefetch result over to the request's session.
 
         Takes the result from the storage manager (each result is returned
@@ -539,7 +555,7 @@ class LookupModule:
         about what a lookup locked.
 
         Returns:
-            The hit chunk count, or None while the prefetch is still running
+            The prefix bounds and L2 provenance, or None while prefetch is running
             (the job is kept so a later call can resolve it).
         """
         result = self._ctx.storage_manager.query_prefetch_status(job.handle)
@@ -594,7 +610,7 @@ class LookupModule:
         with self._prefetch_job_lock:
             self._prefetch_jobs.pop(job.request_id, None)
 
-        return found_count
+        return PrefetchLookupResult(found_count, l1_chunks, result.l2_is_mooncake)
 
     def _active_prefetch_count(self) -> int:
         """Return the number of active prefetch jobs (thread-safe)."""

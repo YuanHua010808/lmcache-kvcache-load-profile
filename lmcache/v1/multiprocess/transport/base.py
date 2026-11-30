@@ -16,6 +16,7 @@ from lmcache.v1.multiprocess.custom_types import (
     DeviceIPCWrapper,
     IPCCacheServerKey,
     KVEventBatch,
+    PrefetchLookupResult,
     PrepareRetrieveResponse,
     PrepareStoreResponse,
     RegisterEngineDrivenContextPayload,
@@ -108,6 +109,11 @@ class RequestClient(Protocol):
 
     @rpc_method
     def query_prefetch_status(self, request_id: str) -> MessagingFuture[int | None]: ...
+
+    @rpc_method
+    def query_prefetch_status_v2(
+        self, request_id: str
+    ) -> MessagingFuture[PrefetchLookupResult | None]: ...
 
     @rpc_method
     def wait_prefetch_status(

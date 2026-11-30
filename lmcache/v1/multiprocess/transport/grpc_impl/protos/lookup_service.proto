@@ -23,6 +23,20 @@ message QueryPrefetchStatusResponse {
   optional int64 chunk_count = 1;
 }
 
+message QueryPrefetchStatusV2Request {
+  string request_id = 1;
+}
+
+message PrefetchLookupResult {
+  int64 hit_chunks = 1;
+  int64 l1_hit_chunks = 2;
+  bool l2_is_mooncake = 3;
+}
+
+message QueryPrefetchStatusV2Response {
+  PrefetchLookupResult result = 1;
+}
+
 message WaitPrefetchStatusRequest {
   string request_id = 1;
   double timeout = 2;
@@ -49,6 +63,8 @@ service LookupService {
   rpc Lookup(LookupRequest) returns (LookupResponse);
   rpc QueryPrefetchStatus(QueryPrefetchStatusRequest)
       returns (QueryPrefetchStatusResponse);
+  rpc QueryPrefetchStatusV2(QueryPrefetchStatusV2Request)
+      returns (QueryPrefetchStatusV2Response);
   rpc WaitPrefetchStatus(WaitPrefetchStatusRequest)
       returns (WaitPrefetchStatusResponse);
   rpc FreeLookupLocks(FreeLookupLocksRequest) returns (FreeLookupLocksResponse);

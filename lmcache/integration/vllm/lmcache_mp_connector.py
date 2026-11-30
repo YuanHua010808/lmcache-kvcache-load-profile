@@ -1350,6 +1350,18 @@ class LMCacheMPConnector(KVConnectorBase_V1, SupportsHMA):
         )
         return need_to_load, need_to_load > 0
 
+    def get_prefill_cache_hit_details(self, request_id: str) -> tuple[int, bool] | None:
+        """Return the DRAM prefix length and Mooncake provenance of a lookup.
+
+        Args:
+            request_id: The request whose lookup was completed.
+
+        Returns:
+            The DRAM prefix in tokens and whether L2 hits came from Mooncake,
+            or None when details are unavailable.
+        """
+        return self.scheduler_adapter.get_lookup_tier_hits(request_id)
+
     def on_new_request(self, request: "Request") -> None:
         """Submit an LMCache lookup when a request enters the waiting queue.
 

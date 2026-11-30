@@ -58,6 +58,7 @@ def _result(l1_rows: list[str], l2_rows: list[str]) -> PrefetchResult:
         hit_cells=[_bitmap(row) for row in hit_rows],
         l1_hit_cells=[_bitmap(row) for row in l1_rows],
         l2_hit_cells=[_bitmap(row) for row in l2_rows],
+        l2_is_mooncake=True,
     )
 
 
@@ -118,11 +119,16 @@ def _end_metadata(
 
     module = LookupModule(ctx)
     module.lookup(_lookup_key(world_size), tp_size=1)
-    module.query_prefetch_status("req-1")
+    result = module.query_prefetch_status_v2("req-1")
+    assert result is not None
+    assert result.l2_is_mooncake
+    assert module.query_prefetch_status("req-1") == 0
 
     for call in ctx.event_bus.publish.call_args_list:
         event = call.args[0]
         if event.event_type is EventType.MP_LOOKUP_PREFETCH_END:
+            assert result.hit_chunks * CHUNK_SIZE == event.metadata["hit_tokens"]
+            assert result.l1_hit_chunks * CHUNK_SIZE == event.metadata["l1_hit_tokens"]
             return event.metadata
     raise AssertionError("no MP_LOOKUP_PREFETCH_END event was published")
 

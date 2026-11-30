@@ -76,6 +76,20 @@ No request enum, Python protocol-definition registry, manual ZMQ client method,
 or gRPC service registration list is required. Add a custom gRPC message codec
 only when the structural codec cannot represent the Python type.
 
+### Prefetch tier attribution
+
+Servers advertise `prefetch_status_v2` through `get_experimental`. The vLLM
+scheduler adapter queries that capability at startup when prefill profiling
+is enabled. It uses `query_prefetch_status_v2` when all connected servers
+advertise support and uses the original integer response otherwise.
+
+Both calls consume the same prefetch job. The versioned response carries the
+combined hit prefix and the prefix serviceable by L1 alone, both in chunks.
+It also reports whether the L2 loads came exclusively from Mooncake Store.
+The scheduler adapter takes the common prefix across servers before handing
+the tier details to vLLM. The server continues to emit the same
+`MP_LOOKUP_PREFETCH_END` event.
+
 ## Adding a transport
 
 A new transport implements the `RequestClient` contract inside its own

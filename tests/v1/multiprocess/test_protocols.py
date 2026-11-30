@@ -6,11 +6,16 @@ import msgspec
 import pytest
 
 # First Party
-from lmcache.v1.multiprocess.custom_types import KVEventBatch
+from lmcache.v1.multiprocess.custom_types import KVEventBatch, PrefetchLookupResult
 from lmcache.v1.multiprocess.rpc import get_rpc_spec, get_rpc_specs
 from lmcache.v1.multiprocess.transport.grpc_impl.descriptors import (
     client_method_name,
     iter_methods,
+    message_class,
+)
+from lmcache.v1.multiprocess.transport.grpc_impl.proto_codec import (
+    compile_response_decoder_for_type,
+    compile_response_encoder_for_type,
 )
 from lmcache.v1.multiprocess.transport.zmq_impl.wire import (
     LEGACY_OPERATION_IDS,
@@ -108,3 +113,23 @@ def test_rpc_types_come_from_request_client_annotations() -> None:
     assert stream.payload_types == (int, str, int, int)
     assert stream.response_type is KVEventBatch
     assert stream.streaming
+
+
+@pytest.mark.parametrize(
+    "result",
+    [None, PrefetchLookupResult(0, 0, False), PrefetchLookupResult(5, 3, True)],
+)
+def test_prefetch_status_v2_round_trips(result: PrefetchLookupResult | None) -> None:
+    operation = "query_prefetch_status_v2"
+    response_type = get_rpc_spec(operation).response_type
+    method = next(
+        method
+        for _, method in iter_methods()
+        if client_method_name(method.name) == operation
+    )
+    message = message_class(method.output_type)
+    encode = compile_response_encoder_for_type(message, response_type)
+    decode = compile_response_decoder_for_type(message, response_type)
+    assert decode(message.FromString(encode(result).SerializeToString())) == result
+    payload = msgspec.msgpack.encode(result)
+    assert msgspec.msgpack.decode(payload, type=response_type) == result

@@ -31,8 +31,10 @@ from lmcache.integration.vllm.vllm_multi_process_adapter import (
 from lmcache.utils import CacheRemoveEvent, CacheStoreEvent
 from lmcache.v1.multiprocess.custom_types import (
     KV_EVENT_CAPABILITY,
+    PREFETCH_STATUS_V2_CAPABILITY,
     KVEventBatch,
     KVEventRecord,
+    PrefetchLookupResult,
 )
 from lmcache.v1.multiprocess.futures import MessagingStream
 from lmcache.v1.multiprocess.group_view import EngineGroupInfo
@@ -517,6 +519,68 @@ def test_scheduler_starts_one_heartbeat_per_server_on_first_lookup(monkeypatch) 
         client.close.assert_called_once()
     for heartbeat in FakeHeartbeatThread.instances:
         assert heartbeat.calls == ["start", "stop"]
+
+
+@pytest.mark.parametrize(
+    ("profiling_enabled", "all_servers_support_tiers"),
+    [(True, True), (True, False), (False, True)],
+)
+def test_scheduler_lookup_tiers_across_servers(
+    monkeypatch: pytest.MonkeyPatch,
+    profiling_enabled: bool,
+    all_servers_support_tiers: bool,
+) -> None:
+    """Use the shared prefix, with the integer response on mixed versions."""
+    servers = ["tcp://server-a:5555", "tcp://server-b:5555"]
+    clients = {server: MagicMock(spec=RequestClient) for server in servers}
+    for idx, client in enumerate(clients.values()):
+        capabilities = [PREFETCH_STATUS_V2_CAPABILITY]
+        if idx == 1 and not all_servers_support_tiers:
+            capabilities = []
+        client.get_experimental.return_value.result.return_value = capabilities
+        client.query_prefetch_status.return_value.result.return_value = 5 - idx
+        client.query_prefetch_status_v2.return_value.result.return_value = (
+            PrefetchLookupResult(5 - idx, 3 - idx, True)
+        )
+
+    monkeypatch.setenv("VLLM_PREFILL_LATENCY", "1" if profiling_enabled else "0")
+    monkeypatch.setattr(
+        adapter_mod.RequestClientFactory,
+        "create",
+        lambda server_url, **_kwargs: clients[server_url],
+    )
+    monkeypatch.setattr(adapter_mod, "get_lmcache_chunk_size", lambda *_a, **_kw: 256)
+    monkeypatch.setattr(adapter_mod, "HeartbeatThread", FakeHeartbeatThread)
+    adapter = LMCacheMPSchedulerAdapter(
+        server_urls=servers,
+        context=MagicMock(),
+        model_name="test-model",
+        vllm_block_size=16,
+        parallel_strategy=_parallel_strategy(),
+    )
+    try:
+        adapter.maybe_submit_lookup_request("request", list(range(1280)))
+        assert adapter.check_lookup_result("request") == 1024
+        assert adapter.check_lookup_result("request") == 1024
+        if profiling_enabled and all_servers_support_tiers:
+            assert adapter.get_lookup_tier_hits("request") == (512, True)
+            for client in clients.values():
+                client.query_prefetch_status_v2.assert_called_once_with("request")
+                client.query_prefetch_status.assert_not_called()
+        else:
+            assert adapter.get_lookup_tier_hits("request") is None
+            for client in clients.values():
+                client.query_prefetch_status.assert_called_once_with("request")
+                client.query_prefetch_status_v2.assert_not_called()
+        if not profiling_enabled:
+            for client in clients.values():
+                client.get_experimental.assert_not_called()
+        clients[servers[0]].free_lookup_locks.assert_called_once()
+        clients[servers[1]].free_lookup_locks.assert_not_called()
+        adapter.cleanup_lookup_result("request")
+        assert adapter.get_lookup_tier_hits("request") is None
+    finally:
+        adapter.shutdown()
 
 
 def test_worker_zero_autostarts_before_mq_client(monkeypatch) -> None:

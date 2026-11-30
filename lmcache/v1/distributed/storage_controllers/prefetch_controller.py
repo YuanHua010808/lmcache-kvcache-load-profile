@@ -367,6 +367,7 @@ class InFlightPrefetchRequest:
     # Cells loaded from L2 so far, one row per key group; empty until the
     # first load result is admitted.
     l2_loaded_cells: Bitmap2D = field(default_factory=lambda: Bitmap2D([]))
+    l2_loaded_from_other_backend: bool = False
 
     # private fields
     _flattened_keys: list[ObjectKey] = field(init=False, repr=False)
@@ -1430,12 +1431,15 @@ class PrefetchController(StorageControllerInterface):
 
             loaded_keys = _gather_keys(request.key_groups, loaded)
             failed_keys = _gather_keys(request.key_groups, failed)
+            l2_name = self._adapter_descriptors[adapter_idx].type_name
 
             # Update L1 key status
             if loaded_keys:
                 l1_manager.finish_write_and_reserve_read(
                     loaded_keys, read_locks=request.num_kv_readers, tag=tag
                 )
+                if l2_name != "mooncake_store":
+                    request.l2_loaded_from_other_backend = True
             if failed_keys:
                 l1_manager.finish_write_and_delete(failed_keys, tag=tag)
 
@@ -1465,7 +1469,7 @@ class PrefetchController(StorageControllerInterface):
                         "request_id": request.request_id,
                         "adapter_index": adapter_idx,
                         "task_id": task_id,
-                        "l2_name": self._adapter_descriptors[adapter_idx].type_name,
+                        "l2_name": l2_name,
                     },
                 )
             )
@@ -1571,6 +1575,7 @@ class PrefetchController(StorageControllerInterface):
                 }
                 if request.lock_mode == PrefetchLockMode.LOCK
                 else {},
+                l2_is_mooncake=not request.l2_loaded_from_other_backend,
             ),
         )
         logger.debug(
