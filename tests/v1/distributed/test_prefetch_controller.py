@@ -22,6 +22,7 @@ import torch
 
 # First Party
 from lmcache import torch_dev, torch_device_type
+from lmcache.lmcache_native import Bitmap
 from lmcache.v1.distributed.api import (
     FULL_ATTENTION_WINDOW_CHUNKS,
     FetchingPolicy,
@@ -41,6 +42,9 @@ from lmcache.v1.distributed.l2_adapters.fault_inject_l2_adapter import (
 from lmcache.v1.distributed.l2_adapters.mock_l2_adapter import (
     MockL2Adapter,
     MockL2AdapterConfig,
+)
+from lmcache.v1.distributed.l2_adapters.mooncake_store_l2_adapter import (
+    MooncakeStoreL2AdapterConfig,
 )
 from lmcache.v1.distributed.l2_adapters.raw_block_l2_adapter import (
     RawBlockL2Adapter,
@@ -344,6 +348,60 @@ class TestLifecycle:
 
 
 class TestSingleAdapterPrefetch:
+    @pytest.mark.parametrize(
+        ("intervals", "expected"),
+        [([(15, 25), (2, 7), (10, 20)], 20), (None, None)],
+    )
+    def test_mooncake_read_time_is_request_scoped(
+        self,
+        l1_manager: L1Manager,
+        intervals: list[tuple[int, int]] | None,
+        expected: int | None,
+    ) -> None:
+        adapter = make_adapter()
+        keys = [make_object_key(0)]
+        store_keys_in_l2(adapter, keys, make_layout())
+
+        def with_intervals(
+            task_id: int,
+        ) -> tuple[Bitmap, list[tuple[int, int]] | None] | None:
+            result = adapter.query_load_result(task_id)
+            return None if result is None else (result, intervals)
+
+        ctrl = PrefetchController(
+            l1_managers=[l1_manager],
+            l1_manager_descriptors=[
+                L1ManagerDescriptor(index=0, config=make_l1_config())
+            ],
+            l2_adapters=[adapter],
+            adapter_descriptors=[
+                L2AdapterDescriptor(index=0, config=MooncakeStoreL2AdapterConfig({}))
+            ],
+            policy=RetainPrefetchPolicy(),
+            max_in_flight=8,
+        )
+        with patch.object(
+            adapter, "query_load_result_with_read_intervals", side_effect=with_intervals
+        ):
+            ctrl.start()
+            try:
+                result = wait_for_result(
+                    ctrl, ctrl.submit_prefetch_request(single_row_spec(keys))
+                )
+                assert hit_counts(result) == (0, 1)
+                assert result is not None and result.mooncake_read_ns == expected
+                l1_manager.finish_read(keys)
+
+                result = wait_for_result(
+                    ctrl, ctrl.submit_prefetch_request(single_row_spec(keys))
+                )
+                assert hit_counts(result) == (1, 0)
+                assert result is not None and result.mooncake_read_ns == 0
+                l1_manager.finish_read(keys)
+            finally:
+                ctrl.stop()
+                adapter.close()
+
     def test_full_prefix_hit(self, l1_manager):
         """All keys in L2 -> all loaded and read-locked."""
         adapter = make_adapter()

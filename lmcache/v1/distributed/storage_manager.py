@@ -639,7 +639,9 @@ class StorageManager:
             return None.
         """
         if handle.prefetch_request_id == -1:
-            return PrefetchResult(hit_cells=[], l1_hit_cells=[], l2_hit_cells=[])
+            return PrefetchResult(
+                hit_cells=[], l1_hit_cells=[], l2_hit_cells=[], mooncake_read_ns=0
+            )
         result = self._prefetch_controller.query_prefetch_result(
             handle.prefetch_request_id
         )

@@ -36,5 +36,8 @@ PYBIND11_MODULE(lmcache_mooncake, m) {
            py::arg("per_op_workers") = py::none(),
            py::arg("replica_num") = 1,
            py::arg("nof_replica_num") = 0)
+      .def("drain_completions_with_read_intervals",
+           lmcache::connector::pybind_utils::bind_drain_completions<
+               lmcache::connector::MooncakeConnector, true>())
           LMCACHE_BIND_CONNECTOR_METHODS(lmcache::connector::MooncakeConnector);
 }

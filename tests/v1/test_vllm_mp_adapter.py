@@ -522,13 +522,19 @@ def test_scheduler_starts_one_heartbeat_per_server_on_first_lookup(monkeypatch) 
 
 
 @pytest.mark.parametrize(
-    ("profiling_enabled", "all_servers_support_tiers"),
-    [(True, True), (True, False), (False, True)],
+    ("profiling_enabled", "all_servers_support_tiers", "second_server_read_ns"),
+    [
+        (True, True, 2_000_000),
+        (True, True, None),
+        (True, False, None),
+        (False, True, None),
+    ],
 )
 def test_scheduler_lookup_tiers_across_servers(
     monkeypatch: pytest.MonkeyPatch,
     profiling_enabled: bool,
     all_servers_support_tiers: bool,
+    second_server_read_ns: int | None,
 ) -> None:
     """Use the shared prefix, with the integer response on mixed versions."""
     servers = ["tcp://server-a:5555", "tcp://server-b:5555"]
@@ -540,7 +546,9 @@ def test_scheduler_lookup_tiers_across_servers(
         client.get_experimental.return_value.result.return_value = capabilities
         client.query_prefetch_status.return_value.result.return_value = 5 - idx
         client.query_prefetch_status_v2.return_value.result.return_value = (
-            PrefetchLookupResult(5 - idx, 3 - idx, True)
+            PrefetchLookupResult(
+                5 - idx, 3 - idx, True, 1_000_000 if idx == 0 else second_server_read_ns
+            )
         )
 
     monkeypatch.setenv("VLLM_PREFILL_LATENCY", "1" if profiling_enabled else "0")
@@ -564,11 +572,16 @@ def test_scheduler_lookup_tiers_across_servers(
         assert adapter.check_lookup_result("request") == 1024
         if profiling_enabled and all_servers_support_tiers:
             assert adapter.get_lookup_tier_hits("request") == (512, True)
+            assert adapter.take_mooncake_read_durations_ns("request") == (
+                second_server_read_ns,
+            )
+            assert adapter.take_mooncake_read_durations_ns("request") == ()
             for client in clients.values():
                 client.query_prefetch_status_v2.assert_called_once_with("request")
                 client.query_prefetch_status.assert_not_called()
         else:
             assert adapter.get_lookup_tier_hits("request") is None
+            assert adapter.take_mooncake_read_durations_ns("request") == ()
             for client in clients.values():
                 client.query_prefetch_status.assert_called_once_with("request")
                 client.query_prefetch_status_v2.assert_not_called()

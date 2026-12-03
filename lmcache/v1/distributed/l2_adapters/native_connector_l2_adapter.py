@@ -145,6 +145,10 @@ class NativeConnectorL2Adapter(L2AdapterInterface):
       - drain_completions()
           -> list[tuple[int, bool, str, list[bool]|None]]
       - close()
+
+    A native client with read timing may also provide
+    drain_completions_with_read_intervals(), adding the GET intervals to each
+    completion tuple.
     """
 
     # Operation type tags for the pending-ops map
@@ -182,6 +186,11 @@ class NativeConnectorL2Adapter(L2AdapterInterface):
         """
         super().__init__(max_capacity_bytes=int(max_capacity_gb * (1024**3)))
         self._client = native_client
+        self._drain_completions = (
+            native_client.drain_completions_with_read_intervals
+            if hasattr(type(native_client), "drain_completions_with_read_intervals")
+            else native_client.drain_completions
+        )
         self._client_fd: int = int(native_client.event_fd())
         self._type_name: str = type_name or type(native_client).__name__
         self._extra_status: dict[str, Any] = dict(extra_status or {})
@@ -205,7 +214,9 @@ class NativeConnectorL2Adapter(L2AdapterInterface):
         # Completed results (same pattern as MockL2Adapter)
         self._completed_stores: dict[L2TaskId, L2StoreResult] = {}
         self._completed_lookups: dict[L2TaskId, Bitmap] = {}
-        self._completed_loads: dict[L2TaskId, Bitmap] = {}
+        self._completed_loads: dict[
+            L2TaskId, tuple[Bitmap, list[tuple[int, int]] | None]
+        ] = {}
 
         # Client-side lock tracking (refcount per key)
         self._locked_keys: dict[ObjectKey, int] = defaultdict(int)
@@ -360,6 +371,13 @@ class NativeConnectorL2Adapter(L2AdapterInterface):
         return task_id
 
     def query_load_result(self, task_id: L2TaskId) -> Bitmap | None:
+        result = self.query_load_result_with_read_intervals(task_id)
+        return result[0] if result is not None else None
+
+    def query_load_result_with_read_intervals(
+        self, task_id: L2TaskId
+    ) -> tuple[Bitmap, list[tuple[int, int]] | None] | None:
+        """Consume the bitmap and native GET intervals together, once per task."""
         with self._lock:
             return self._completed_loads.pop(task_id, None)
 
@@ -482,7 +500,7 @@ class NativeConnectorL2Adapter(L2AdapterInterface):
                 continue
 
             try:
-                completions = self._client.drain_completions()
+                completions = self._drain_completions()
             except Exception:
                 logger.exception("drain_completions failed")
                 continue
@@ -511,6 +529,7 @@ class NativeConnectorL2Adapter(L2AdapterInterface):
                     ok,
                     error,
                     result_bools,
+                    *timing,
                 ) in completions:
                     fid = int(future_id)
                     entry = self._pending_ops.pop(fid, None)
@@ -580,7 +599,10 @@ class NativeConnectorL2Adapter(L2AdapterInterface):
                             if lookup_keys is not None:
                                 loaded_keys.extend(lookup_keys)
                         keys_accessed.extend(loaded_keys)
-                        self._completed_loads[task_id] = bitmap
+                        self._completed_loads[task_id] = (
+                            bitmap,
+                            timing[0] if timing else None,
+                        )
                         self._load_efd.notify()
 
                     elif op_type == self._OP_DELETE:

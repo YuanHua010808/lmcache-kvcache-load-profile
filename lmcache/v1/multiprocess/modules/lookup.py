@@ -610,7 +610,9 @@ class LookupModule:
         with self._prefetch_job_lock:
             self._prefetch_jobs.pop(job.request_id, None)
 
-        return PrefetchLookupResult(found_count, l1_chunks, result.l2_is_mooncake)
+        return PrefetchLookupResult(
+            found_count, l1_chunks, result.l2_is_mooncake, result.mooncake_read_ns
+        )
 
     def _active_prefetch_count(self) -> int:
         """Return the number of active prefetch jobs (thread-safe)."""

@@ -165,6 +165,31 @@ class MockNativeConnector:
 # =============================================================================
 
 
+def test_timed_load_completion_is_consumed_with_its_bitmap() -> None:
+    class TimedNativeConnector(MockNativeConnector):
+        def drain_completions_with_read_intervals(
+            self,
+        ) -> list[tuple[int, bool, str, list[bool] | None, list[tuple[int, int]]]]:
+            return [
+                (*completion, [(10, 20)]) for completion in self.drain_completions()
+            ]
+
+    adapter = NativeConnectorL2Adapter(TimedNativeConnector())
+    try:
+        key = create_object_key(0)
+        buffer = create_memory_obj()
+        task_id = adapter.submit_load_task([key], [buffer])
+        assert wait_for_event_fd(adapter.get_load_event_fd())
+        result = adapter.query_load_result_with_read_intervals(task_id)
+        assert result is not None
+        bitmap, intervals = result
+        assert bitmap.get_indices_list() == []
+        assert intervals == [(10, 20)]
+        assert adapter.query_load_result(task_id) is None
+    finally:
+        adapter.close()
+
+
 def create_object_key(chunk_id: int, model_name: str = "test_model") -> ObjectKey:
     return ObjectKey(
         chunk_hash=ObjectKey.IntHash2Bytes(chunk_id),

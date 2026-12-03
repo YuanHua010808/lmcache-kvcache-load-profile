@@ -2,6 +2,7 @@
 
 // Standard
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
@@ -18,6 +19,28 @@ namespace lmcache {
 namespace connector {
 
 namespace {
+
+int64_t monotonic_ns() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+// Reserve the slot before starting the clock. Closing it on unwind also
+// accounts for time spent in a GET that threw or returned a partial result.
+template <typename Get>
+auto timed_get(BatchState& batch, Get get) {
+  auto& interval = batch.read_intervals_ns.emplace_back();
+  interval.first = monotonic_ns();
+  try {
+    auto result = get();
+    interval.second = monotonic_ns();
+    return result;
+  } catch (...) {
+    interval.second = monotonic_ns();
+    throw;
+  }
+}
 
 template <typename T>
 void ensure_batch_result_size(const std::vector<T>& results, size_t expected,
@@ -85,7 +108,8 @@ void MooncakeConnector::do_single_get(WorkerMooncakeConn& conn,
                                       size_t len, size_t chunk_size) {
   (void)chunk_size;
   ensure_registered(buf, len);
-  int64_t bytes_read = conn.client->get_into(key, buf, len);
+  auto get = [&]() { return conn.client->get_into(key, buf, len); };
+  int64_t bytes_read = timed_get(*conn.read_batch, get);
   if (bytes_read <= 0) {
     throw std::runtime_error("Mooncake get_into failed for key: " + key);
   }
@@ -151,13 +175,15 @@ void MooncakeConnector::do_batch_get(WorkerMooncakeConn& conn,
               "[LMCache GET] Mooncake buffer registration failed for key %zu, "
               "falling back to per-key get: %s\n",
               i, e.what());
-      ConnectorBase<WorkerMooncakeConn>::do_batch_get(conn, req);
+      WorkerMooncakeConn fallback{conn.client, req.batch.get()};
+      ConnectorBase<WorkerMooncakeConn>::do_batch_get(fallback, req);
       return;
     }
   }
 
-  auto results =
-      conn.client->batch_get_into(req.keys, req.buf_ptrs, req.buf_lens);
+  auto results = timed_get(*req.batch, [&]() {
+    return conn.client->batch_get_into(req.keys, req.buf_ptrs, req.buf_lens);
+  });
   ensure_batch_result_size(results, req.keys.size(), "batch_get_into");
 
   for (size_t i = 0; i < results.size(); ++i) {

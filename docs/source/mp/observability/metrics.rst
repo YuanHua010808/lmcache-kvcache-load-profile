@@ -319,6 +319,12 @@ Mooncake Store attribution to vLLM. The vLLM prefill report accounts for
 local prefix hits and external KV loads that succeed. The LMCache counters
 above count lookup outcomes independently.
 
+The vLLM ``/v1/prefill_latency`` snapshot includes ``mooncake_read_ns`` in the
+request's external ``cache_lookup`` entry. The prefill report displays this
+field as ``Mooncake read (ms)``. It covers the Mooncake client GET calls used
+during prefetch. The snapshot reports zero when no GET ran and uses null when
+the duration could not be measured.
+
 The ``model_name`` and ``cache_salt`` attributes are captured at lookup
 time from ``IPCCacheServerKey`` so dashboards can compute per-model or
 per-tenant hit rate. ``cache_salt`` can be high-cardinality (one entry

@@ -117,7 +117,12 @@ def test_rpc_types_come_from_request_client_annotations() -> None:
 
 @pytest.mark.parametrize(
     "result",
-    [None, PrefetchLookupResult(0, 0, False), PrefetchLookupResult(5, 3, True)],
+    [
+        None,
+        PrefetchLookupResult(0, 0, False),
+        PrefetchLookupResult(3, 3, True, 0),
+        PrefetchLookupResult(5, 3, True, 5_250_000),
+    ],
 )
 def test_prefetch_status_v2_round_trips(result: PrefetchLookupResult | None) -> None:
     operation = "query_prefetch_status_v2"

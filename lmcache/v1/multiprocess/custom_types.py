@@ -214,6 +214,8 @@ class PrefetchLookupResult:
     hit_chunks: int
     l1_hit_chunks: int
     l2_is_mooncake: bool
+    mooncake_read_ns: int | None = None
+    """Elapsed Mooncake GET time on this server, when measured."""
 
 
 @dataclass

@@ -7,6 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 // there are four "types" in this file:
@@ -52,6 +53,8 @@ struct BatchState {
   std::vector<uint8_t> per_key_results;
 
   Op batch_op;
+  // Mooncake submits one tile per batch. Only its GET worker writes these.
+  std::vector<std::pair<int64_t, int64_t>> read_intervals_ns;
 };
 
 /*
@@ -98,6 +101,7 @@ struct Completion {
   std::vector<uint8_t> result_bytes;
 
   std::string error;
+  std::vector<std::pair<int64_t, int64_t>> read_intervals_ns;
 };
 
 }  // namespace connector

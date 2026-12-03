@@ -745,6 +745,7 @@ class LMCacheMPSchedulerAdapter:
         self._pending_lookups: set[str] = set()
         self._unacked_lookups: dict[str, _LookupAck] = {}
         self._finished_lookup_results: dict[str, int] = {}
+        self._lookup_mooncake_read_ns: dict[str, int | None] = {}
         self._per_server_hits: dict[str, dict[str, int | PrefetchLookupResult]] = {}
         # request_id -> server URL -> (in-flight status future, submission time).
         self._lookup_status: dict[
@@ -1066,6 +1067,13 @@ class LMCacheMPSchedulerAdapter:
 
         if self._prefetch_status_v2:
             tier_results = cast(dict[str, PrefetchLookupResult], per_server)
+            # Server clocks are independent. Reduce their local durations only.
+            durations = [result.mooncake_read_ns for result in tier_results.values()]
+            self._lookup_mooncake_read_ns[request_id] = (
+                None
+                if None in durations
+                else max(ns for ns in durations if ns is not None)
+            )
             chunk_counts = {
                 url: result.hit_chunks for url, result in tier_results.items()
             }
@@ -1086,6 +1094,22 @@ class LMCacheMPSchedulerAdapter:
 
         self._finished_lookup_results[request_id] = token_count
         return token_count
+
+    def take_mooncake_read_durations_ns(
+        self, request_id: str
+    ) -> tuple[int | None, ...]:
+        """Consume new Mooncake GET time, with None for an unmeasured prefetch.
+
+        Args:
+            request_id: The ID passed to the lookup.
+
+        Returns:
+            A singleton tuple for a completed prefetch. An empty tuple means
+            there is no new result, for example during a cached recheck.
+        """
+        if request_id not in self._lookup_mooncake_read_ns:
+            return ()
+        return (self._lookup_mooncake_read_ns.pop(request_id),)
 
     def get_lookup_tier_hits(self, request_id: str) -> tuple[int, bool] | None:
         """Return tier attribution for a completed lookup before its cleanup.
@@ -1126,6 +1150,7 @@ class LMCacheMPSchedulerAdapter:
             request_id: The ID of the finished request.
         """
         self._pending_lookups.discard(request_id)
+        self._lookup_mooncake_read_ns.pop(request_id, None)
         self._unacked_lookups.pop(request_id, None)
         self._lookup_status.pop(request_id, None)
         self._finished_lookup_results.pop(request_id, None)

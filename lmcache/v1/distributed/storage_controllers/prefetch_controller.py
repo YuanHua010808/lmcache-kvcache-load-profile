@@ -75,7 +75,23 @@ PREFETCH_LOOP_POLL_TIMEOUT_MS = 500
 
 PrefetchRequestId = int
 
+
 # Helper functions
+
+
+def _read_duration_ns(intervals: list[tuple[int, int]] | None) -> int | None:
+    """Measure the union of GET intervals on this server's monotonic clock."""
+    if intervals is None:
+        return None
+    if not intervals:
+        return 0
+    ordered = sorted(intervals)
+    total = 0
+    previous_end = ordered[0][0]
+    for start, end in ordered:
+        total += max(0, end - max(start, previous_end))
+        previous_end = max(previous_end, end)
+    return total
 
 
 def _get_prefetch_write_tag(request_id: PrefetchRequestId) -> str:
@@ -368,6 +384,7 @@ class InFlightPrefetchRequest:
     # first load result is admitted.
     l2_loaded_cells: Bitmap2D = field(default_factory=lambda: Bitmap2D([]))
     l2_loaded_from_other_backend: bool = False
+    mooncake_read_intervals: list[tuple[int, int]] | None = field(default_factory=list)
 
     # private fields
     _flattened_keys: list[ObjectKey] = field(init=False, repr=False)
@@ -1417,7 +1434,19 @@ class PrefetchController(StorageControllerInterface):
             if adapter_idx not in signaled_adapters:
                 continue
             task_id = request.inflight_load_tasks[adapter_idx]
-            result = self._l2_adapters[adapter_idx].query_load_result(task_id)
+            adapter = self._l2_adapters[adapter_idx]
+            l2_name = self._adapter_descriptors[adapter_idx].type_name
+            if l2_name == "mooncake_store":
+                timed = adapter.query_load_result_with_read_intervals(task_id)
+                if timed is None:
+                    continue
+                result, intervals = timed
+                if intervals is None:
+                    request.mooncake_read_intervals = None
+                elif request.mooncake_read_intervals is not None:
+                    request.mooncake_read_intervals.extend(intervals)
+            else:
+                result = adapter.query_load_result(task_id)
             if result is None:
                 continue
 
@@ -1431,8 +1460,6 @@ class PrefetchController(StorageControllerInterface):
 
             loaded_keys = _gather_keys(request.key_groups, loaded)
             failed_keys = _gather_keys(request.key_groups, failed)
-            l2_name = self._adapter_descriptors[adapter_idx].type_name
-
             # Update L1 key status
             if loaded_keys:
                 l1_manager.finish_write_and_reserve_read(
@@ -1576,6 +1603,7 @@ class PrefetchController(StorageControllerInterface):
                 if request.lock_mode == PrefetchLockMode.LOCK
                 else {},
                 l2_is_mooncake=not request.l2_loaded_from_other_backend,
+                mooncake_read_ns=_read_duration_ns(request.mooncake_read_intervals),
             ),
         )
         logger.debug(

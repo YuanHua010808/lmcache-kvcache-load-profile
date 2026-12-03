@@ -584,6 +584,8 @@ class PrefetchResult:
     """
     l2_is_mooncake: bool = False
     """All L2 loads for this task came from the Mooncake Store."""
+    mooncake_read_ns: int | None = None
+    """Union of Mooncake GET intervals on this server, if observed."""
 
     _l1_hit_count: int = field(init=False, repr=False, compare=False)
     _l2_hit_count: int = field(init=False, repr=False, compare=False)

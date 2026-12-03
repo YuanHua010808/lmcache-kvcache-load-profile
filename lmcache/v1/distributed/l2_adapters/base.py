@@ -352,6 +352,22 @@ class L2AdapterInterface(ABC):
         """
         pass
 
+    def query_load_result_with_read_intervals(
+        self, task_id: L2TaskId
+    ) -> tuple[Bitmap, list[tuple[int, int]] | None] | None:
+        """Consume the load result and its server-local GET intervals.
+
+        Args:
+            task_id: ID returned by submit_load_task.
+
+        Returns:
+            None if no completion is available. Otherwise, the completion
+            bitmap and a list of (start_ns, end_ns) pairs, or None for timing
+            if the backend did not measure it. An empty list means no GET ran.
+        """
+        result = self.query_load_result(task_id)
+        return None if result is None else (result, None)
+
     #####################
     # Listener Interface
     #####################

@@ -29,6 +29,8 @@ using ConfigDict = std::unordered_map<std::string, std::string>;
 // RealClient (owned by MooncakeConnector).
 struct WorkerMooncakeConn {
   mooncake::RealClient* client{nullptr};
+  // Set only on the stack-local connection used for singleton GET fallback.
+  BatchState* read_batch{nullptr};
 };
 
 struct L1RegistrationConfig {

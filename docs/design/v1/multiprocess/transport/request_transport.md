@@ -85,7 +85,12 @@ advertise support and uses the original integer response otherwise.
 
 Both calls consume the same prefetch job. The versioned response carries the
 combined hit prefix and the prefix serviceable by L1 alone, both in chunks.
-It also reports whether the L2 loads came exclusively from Mooncake Store.
+It also reports whether the L2 loads came exclusively from Mooncake Store and
+the optional `mooncake_read_ns` measurement for the actual Mooncake GET calls.
+Each server merges overlapping calls on its own monotonic clock. The
+scheduler adapter takes the maximum duration across the participating servers.
+A missing measurement on any server leaves the duration unavailable. A
+completed prefetch with no Mooncake GET has duration zero.
 The scheduler adapter takes the common prefix across servers before handing
 the tier details to vLLM. The server continues to emit the same
 `MP_LOOKUP_PREFETCH_END` event.
