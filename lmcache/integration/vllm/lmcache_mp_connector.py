@@ -1356,6 +1356,12 @@ class LMCacheMPConnector(KVConnectorBase_V1, SupportsHMA):
         """Consume Mooncake GET time for the given request's completed prefetch."""
         return self.scheduler_adapter.take_mooncake_read_durations_ns(request_id)
 
+    def take_mooncake_read_timings_ns(
+        self, request_id: str
+    ) -> tuple[dict[str, int | None], ...]:
+        """Consume total and stage timings for the request's completed GETs."""
+        return self.scheduler_adapter.take_mooncake_read_timings_ns(request_id)
+
     def get_prefill_cache_hit_details(self, request_id: str) -> tuple[int, bool] | None:
         """Return the DRAM prefix length and Mooncake provenance of a lookup.
 

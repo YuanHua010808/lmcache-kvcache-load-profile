@@ -41,7 +41,11 @@ from lmcache.v1.distributed.bitmap_ops.fold import (
 )
 from lmcache.v1.distributed.error import L1Error
 from lmcache.v1.distributed.internal_api import L1ManagerInterface
-from lmcache.v1.distributed.l2_adapters.base import L2AdapterInterface, L2TaskId
+from lmcache.v1.distributed.l2_adapters.base import (
+    L2AdapterInterface,
+    L2TaskId,
+    ReadStageIntervals,
+)
 from lmcache.v1.distributed.storage_controller import StorageControllerInterface
 from lmcache.v1.distributed.storage_controllers.adapter_lifecycle import (
     AddAdapterOp,
@@ -385,6 +389,9 @@ class InFlightPrefetchRequest:
     l2_loaded_cells: Bitmap2D = field(default_factory=lambda: Bitmap2D([]))
     l2_loaded_from_other_backend: bool = False
     mooncake_read_intervals: list[tuple[int, int]] | None = field(default_factory=list)
+    mooncake_read_stage_intervals: ReadStageIntervals | None = field(
+        default_factory=lambda: ([], [])
+    )
 
     # private fields
     _flattened_keys: list[ObjectKey] = field(init=False, repr=False)
@@ -1437,14 +1444,21 @@ class PrefetchController(StorageControllerInterface):
             adapter = self._l2_adapters[adapter_idx]
             l2_name = self._adapter_descriptors[adapter_idx].type_name
             if l2_name == "mooncake_store":
-                timed = adapter.query_load_result_with_read_intervals(task_id)
+                timed = adapter.query_load_result_with_read_timings(task_id)
                 if timed is None:
                     continue
-                result, intervals = timed
+                result, intervals, stages = timed
                 if intervals is None:
                     request.mooncake_read_intervals = None
                 elif request.mooncake_read_intervals is not None:
                     request.mooncake_read_intervals.extend(intervals)
+                if stages is None:
+                    request.mooncake_read_stage_intervals = None
+                elif request.mooncake_read_stage_intervals is not None:
+                    for accumulated, observed in zip(
+                        request.mooncake_read_stage_intervals, stages, strict=True
+                    ):
+                        accumulated.extend(observed)
             else:
                 result = adapter.query_load_result(task_id)
             if result is None:
@@ -1588,6 +1602,10 @@ class PrefetchController(StorageControllerInterface):
             if request.l2_found_cells is not None:
                 found_cells = found_cells + request.l2_found_cells
 
+        query_intervals, get_intervals = request.mooncake_read_stage_intervals or (
+            None,
+            None,
+        )
         self._publish_result(
             request,
             PrefetchResult(
@@ -1604,6 +1622,8 @@ class PrefetchController(StorageControllerInterface):
                 else {},
                 l2_is_mooncake=not request.l2_loaded_from_other_backend,
                 mooncake_read_ns=_read_duration_ns(request.mooncake_read_intervals),
+                mooncake_batch_query_ns=_read_duration_ns(query_intervals),
+                mooncake_batch_get_ns=_read_duration_ns(get_intervals),
             ),
         )
         logger.debug(

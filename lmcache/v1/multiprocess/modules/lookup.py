@@ -611,7 +611,12 @@ class LookupModule:
             self._prefetch_jobs.pop(job.request_id, None)
 
         return PrefetchLookupResult(
-            found_count, l1_chunks, result.l2_is_mooncake, result.mooncake_read_ns
+            found_count,
+            l1_chunks,
+            result.l2_is_mooncake,
+            result.mooncake_read_ns,
+            result.mooncake_batch_query_ns,
+            result.mooncake_batch_get_ns,
         )
 
     def _active_prefetch_count(self) -> int:

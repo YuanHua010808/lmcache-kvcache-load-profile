@@ -20,6 +20,7 @@ import torch
 
 # First Party
 from lmcache.v1.distributed.api import MemoryLayoutDesc, ObjectKey
+from lmcache.v1.distributed.l2_adapters.base import ReadIntervals, ReadStageIntervals
 from lmcache.v1.distributed.l2_adapters.native_connector_l2_adapter import (
     NativeConnectorL2Adapter,
     _obj_to_memoryview,
@@ -186,6 +187,34 @@ def test_timed_load_completion_is_consumed_with_its_bitmap() -> None:
         assert bitmap.get_indices_list() == []
         assert intervals == [(10, 20)]
         assert adapter.query_load_result(task_id) is None
+    finally:
+        adapter.close()
+
+
+def test_timed_load_completion_carries_both_stages() -> None:
+    class StageTimedNativeConnector(MockNativeConnector):
+        def drain_completions_with_read_timings(
+            self,
+        ) -> list[
+            tuple[int, bool, str, list[bool] | None, ReadIntervals, ReadStageIntervals]
+        ]:
+            return [
+                (*completion, [(10, 50)], ([(12, 20)], [(25, 45)]))
+                for completion in self.drain_completions()
+            ]
+
+    adapter = NativeConnectorL2Adapter(StageTimedNativeConnector())
+    try:
+        buffer = create_memory_obj()
+        task_id = adapter.submit_load_task([create_object_key(0)], [buffer])
+        assert wait_for_event_fd(adapter.get_load_event_fd())
+        result = adapter.query_load_result_with_read_timings(task_id)
+        assert result is not None
+        bitmap, intervals, stages = result
+        assert bitmap.get_indices_list() == []
+        assert intervals == [(10, 50)]
+        assert stages == ([(12, 20)], [(25, 45)])
+        assert adapter.query_load_result_with_read_timings(task_id) is None
     finally:
         adapter.close()
 

@@ -621,6 +621,8 @@ class ConnectorBase : public IStorageConnector {
       Completion batch_comp;
       batch_comp.future_id = req.future_id;
       batch_comp.read_intervals_ns = std::move(req.batch->read_intervals_ns);
+      batch_comp.read_stage_intervals_ns =
+          std::move(req.batch->read_stage_intervals_ns);
       batch_comp.ok = !req.batch->any_failed.load(std::memory_order_relaxed);
       if (!batch_comp.ok) {
         std::lock_guard<std::mutex> lk(req.batch->err_mu);

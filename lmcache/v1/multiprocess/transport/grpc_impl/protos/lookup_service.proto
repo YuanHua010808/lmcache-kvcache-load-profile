@@ -32,6 +32,8 @@ message PrefetchLookupResult {
   int64 l1_hit_chunks = 2;
   bool l2_is_mooncake = 3;
   optional int64 mooncake_read_ns = 4;
+  optional int64 mooncake_batch_query_ns = 5;
+  optional int64 mooncake_batch_get_ns = 6;
 }
 
 message QueryPrefetchStatusV2Response {

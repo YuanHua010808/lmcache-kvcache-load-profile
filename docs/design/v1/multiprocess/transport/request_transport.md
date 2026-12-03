@@ -89,6 +89,10 @@ It also reports whether the L2 loads came exclusively from Mooncake Store and
 the optional `mooncake_read_ns` measurement for the actual Mooncake GET calls.
 Each server merges overlapping calls on its own monotonic clock. The
 scheduler adapter takes the maximum duration across the participating servers.
+A server can also supply optional `mooncake_batch_query_ns` and
+`mooncake_batch_get_ns`. The scheduler takes both from the server whose total
+GET duration it reports. A build using an older Mooncake SDK can still supply
+the total GET duration.
 A missing measurement on any server leaves the duration unavailable. A
 completed prefetch with no Mooncake GET has duration zero.
 The scheduler adapter takes the common prefix across servers before handing

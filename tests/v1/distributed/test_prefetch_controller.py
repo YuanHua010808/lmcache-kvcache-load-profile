@@ -22,7 +22,6 @@ import torch
 
 # First Party
 from lmcache import torch_dev, torch_device_type
-from lmcache.lmcache_native import Bitmap
 from lmcache.v1.distributed.api import (
     FULL_ATTENTION_WINDOW_CHUNKS,
     FetchingPolicy,
@@ -36,6 +35,10 @@ from lmcache.v1.distributed.api import (
 from lmcache.v1.distributed.config import L1ManagerConfig, L1MemoryManagerConfig
 from lmcache.v1.distributed.error import L1Error
 from lmcache.v1.distributed.l1_manager import L1Manager
+from lmcache.v1.distributed.l2_adapters.base import (
+    ReadStageIntervals,
+    TimedLoadResult,
+)
 from lmcache.v1.distributed.l2_adapters.fault_inject_l2_adapter import (
     FaultInjectL2Adapter,
 )
@@ -349,24 +352,31 @@ class TestLifecycle:
 
 class TestSingleAdapterPrefetch:
     @pytest.mark.parametrize(
-        ("intervals", "expected"),
-        [([(15, 25), (2, 7), (10, 20)], 20), (None, None)],
+        ("intervals", "stages", "expected"),
+        [
+            (
+                [(15, 25), (2, 7), (10, 20)],
+                ([(2, 3)], [(16, 20), (17, 23)]),
+                (20, 1, 7),
+            ),
+            ([(2, 25)], None, (23, None, None)),
+            (None, None, (None, None, None)),
+        ],
     )
     def test_mooncake_read_time_is_request_scoped(
         self,
         l1_manager: L1Manager,
         intervals: list[tuple[int, int]] | None,
-        expected: int | None,
+        stages: ReadStageIntervals | None,
+        expected: tuple[int | None, int | None, int | None],
     ) -> None:
         adapter = make_adapter()
         keys = [make_object_key(0)]
         store_keys_in_l2(adapter, keys, make_layout())
 
-        def with_intervals(
-            task_id: int,
-        ) -> tuple[Bitmap, list[tuple[int, int]] | None] | None:
+        def with_intervals(task_id: int) -> TimedLoadResult | None:
             result = adapter.query_load_result(task_id)
-            return None if result is None else (result, intervals)
+            return None if result is None else (result, intervals, stages)
 
         ctrl = PrefetchController(
             l1_managers=[l1_manager],
@@ -381,7 +391,7 @@ class TestSingleAdapterPrefetch:
             max_in_flight=8,
         )
         with patch.object(
-            adapter, "query_load_result_with_read_intervals", side_effect=with_intervals
+            adapter, "query_load_result_with_read_timings", side_effect=with_intervals
         ):
             ctrl.start()
             try:
@@ -389,7 +399,12 @@ class TestSingleAdapterPrefetch:
                     ctrl, ctrl.submit_prefetch_request(single_row_spec(keys))
                 )
                 assert hit_counts(result) == (0, 1)
-                assert result is not None and result.mooncake_read_ns == expected
+                assert result is not None
+                assert (
+                    result.mooncake_read_ns,
+                    result.mooncake_batch_query_ns,
+                    result.mooncake_batch_get_ns,
+                ) == expected
                 l1_manager.finish_read(keys)
 
                 result = wait_for_result(
@@ -397,6 +412,9 @@ class TestSingleAdapterPrefetch:
                 )
                 assert hit_counts(result) == (1, 0)
                 assert result is not None and result.mooncake_read_ns == 0
+                assert (
+                    result.mooncake_batch_query_ns == result.mooncake_batch_get_ns == 0
+                )
                 l1_manager.finish_read(keys)
             finally:
                 ctrl.stop()

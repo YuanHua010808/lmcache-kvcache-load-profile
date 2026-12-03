@@ -126,7 +126,8 @@ auto bind_submit_batch_delete() {
   };
 }
 
-template <typename ConnectorType, bool IncludeReadIntervals = false>
+template <typename ConnectorType, bool IncludeReadIntervals = false,
+          bool IncludeReadStages = false>
 auto bind_drain_completions() {
   return [](ConnectorType& self) {
     // call cpp method without holding GIL
@@ -150,7 +151,11 @@ auto bind_drain_completions() {
       }
 
       // return tuple: (future_id, ok, error, result_bools)
-      if constexpr (IncludeReadIntervals) {
+      if constexpr (IncludeReadStages) {
+        result.append(py::make_tuple(c.future_id, c.ok, c.error, bools_obj,
+                                     c.read_intervals_ns,
+                                     c.read_stage_intervals_ns));
+      } else if constexpr (IncludeReadIntervals) {
         result.append(py::make_tuple(c.future_id, c.ok, c.error, bools_obj,
                                      c.read_intervals_ns));
       } else {

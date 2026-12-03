@@ -216,6 +216,8 @@ class PrefetchLookupResult:
     l2_is_mooncake: bool
     mooncake_read_ns: int | None = None
     """Elapsed Mooncake GET time on this server, when measured."""
+    mooncake_batch_query_ns: int | None = None
+    mooncake_batch_get_ns: int | None = None
 
 
 @dataclass

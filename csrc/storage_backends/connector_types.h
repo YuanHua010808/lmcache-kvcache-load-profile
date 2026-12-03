@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,6 +22,10 @@
 
 namespace lmcache {
 namespace connector {
+
+using ReadIntervals = std::vector<std::pair<int64_t, int64_t>>;
+// BatchQuery and BatchGet intervals, in that order.
+using ReadStageIntervals = std::pair<ReadIntervals, ReadIntervals>;
 
 // we only support batched operations
 // benefits are fewer submissions and fewer completions
@@ -54,7 +59,8 @@ struct BatchState {
 
   Op batch_op;
   // Mooncake submits one tile per batch. Only its GET worker writes these.
-  std::vector<std::pair<int64_t, int64_t>> read_intervals_ns;
+  ReadIntervals read_intervals_ns;
+  std::optional<ReadStageIntervals> read_stage_intervals_ns;
 };
 
 /*
@@ -101,7 +107,8 @@ struct Completion {
   std::vector<uint8_t> result_bytes;
 
   std::string error;
-  std::vector<std::pair<int64_t, int64_t>> read_intervals_ns;
+  ReadIntervals read_intervals_ns;
+  std::optional<ReadStageIntervals> read_stage_intervals_ns;
 };
 
 }  // namespace connector

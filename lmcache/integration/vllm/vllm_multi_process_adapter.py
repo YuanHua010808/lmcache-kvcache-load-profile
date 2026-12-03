@@ -745,7 +745,7 @@ class LMCacheMPSchedulerAdapter:
         self._pending_lookups: set[str] = set()
         self._unacked_lookups: dict[str, _LookupAck] = {}
         self._finished_lookup_results: dict[str, int] = {}
-        self._lookup_mooncake_read_ns: dict[str, int | None] = {}
+        self._lookup_mooncake_read_timings_ns: dict[str, dict[str, int | None]] = {}
         self._per_server_hits: dict[str, dict[str, int | PrefetchLookupResult]] = {}
         # request_id -> server URL -> (in-flight status future, submission time).
         self._lookup_status: dict[
@@ -1067,13 +1067,26 @@ class LMCacheMPSchedulerAdapter:
 
         if self._prefetch_status_v2:
             tier_results = cast(dict[str, PrefetchLookupResult], per_server)
-            # Server clocks are independent. Reduce their local durations only.
-            durations = [result.mooncake_read_ns for result in tier_results.values()]
-            self._lookup_mooncake_read_ns[request_id] = (
-                None
-                if None in durations
-                else max(ns for ns in durations if ns is not None)
-            )
+            # Take all stages from the server that supplied the largest total.
+            if all(
+                result.mooncake_read_ns is not None for result in tier_results.values()
+            ):
+                _, slowest = max(
+                    tier_results.items(),
+                    key=lambda item: (item[1].mooncake_read_ns or 0, item[0]),
+                )
+                timings = {
+                    "mooncake_read_ns": slowest.mooncake_read_ns,
+                    "mooncake_batch_query_ns": slowest.mooncake_batch_query_ns,
+                    "mooncake_batch_get_ns": slowest.mooncake_batch_get_ns,
+                }
+            else:
+                timings = {
+                    "mooncake_read_ns": None,
+                    "mooncake_batch_query_ns": None,
+                    "mooncake_batch_get_ns": None,
+                }
+            self._lookup_mooncake_read_timings_ns[request_id] = timings
             chunk_counts = {
                 url: result.hit_chunks for url, result in tier_results.items()
             }
@@ -1098,18 +1111,27 @@ class LMCacheMPSchedulerAdapter:
     def take_mooncake_read_durations_ns(
         self, request_id: str
     ) -> tuple[int | None, ...]:
-        """Consume new Mooncake GET time, with None for an unmeasured prefetch.
+        """Consume total GET durations for callers using the original hook."""
+        return tuple(
+            timings["mooncake_read_ns"]
+            for timings in self.take_mooncake_read_timings_ns(request_id)
+        )
+
+    def take_mooncake_read_timings_ns(
+        self, request_id: str
+    ) -> tuple[dict[str, int | None], ...]:
+        """Consume new Mooncake GET timings for this request.
 
         Args:
             request_id: The ID passed to the lookup.
 
         Returns:
-            A singleton tuple for a completed prefetch. An empty tuple means
-            there is no new result, for example during a cached recheck.
+            A singleton tuple with mooncake_read_ns, mooncake_batch_query_ns
+            and mooncake_batch_get_ns for a completed prefetch. Unmeasured
+            phases are None. A cached recheck returns an empty tuple.
         """
-        if request_id not in self._lookup_mooncake_read_ns:
-            return ()
-        return (self._lookup_mooncake_read_ns.pop(request_id),)
+        timings = self._lookup_mooncake_read_timings_ns.pop(request_id, None)
+        return () if timings is None else (timings,)
 
     def get_lookup_tier_hits(self, request_id: str) -> tuple[int, bool] | None:
         """Return tier attribution for a completed lookup before its cleanup.
@@ -1150,7 +1172,7 @@ class LMCacheMPSchedulerAdapter:
             request_id: The ID of the finished request.
         """
         self._pending_lookups.discard(request_id)
-        self._lookup_mooncake_read_ns.pop(request_id, None)
+        self._lookup_mooncake_read_timings_ns.pop(request_id, None)
         self._unacked_lookups.pop(request_id, None)
         self._lookup_status.pop(request_id, None)
         self._finished_lookup_results.pop(request_id, None)

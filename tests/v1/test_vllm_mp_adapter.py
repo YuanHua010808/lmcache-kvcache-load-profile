@@ -547,7 +547,12 @@ def test_scheduler_lookup_tiers_across_servers(
         client.query_prefetch_status.return_value.result.return_value = 5 - idx
         client.query_prefetch_status_v2.return_value.result.return_value = (
             PrefetchLookupResult(
-                5 - idx, 3 - idx, True, 1_000_000 if idx == 0 else second_server_read_ns
+                5 - idx,
+                3 - idx,
+                True,
+                1_000_000 if idx == 0 else second_server_read_ns,
+                800_000 if idx == 0 else 100_000,
+                100_000 if idx == 0 else 1_700_000,
             )
         )
 
@@ -572,8 +577,16 @@ def test_scheduler_lookup_tiers_across_servers(
         assert adapter.check_lookup_result("request") == 1024
         if profiling_enabled and all_servers_support_tiers:
             assert adapter.get_lookup_tier_hits("request") == (512, True)
-            assert adapter.take_mooncake_read_durations_ns("request") == (
-                second_server_read_ns,
+            assert adapter.take_mooncake_read_timings_ns("request") == (
+                {
+                    "mooncake_read_ns": second_server_read_ns,
+                    "mooncake_batch_query_ns": 100_000
+                    if second_server_read_ns
+                    else None,
+                    "mooncake_batch_get_ns": 1_700_000
+                    if second_server_read_ns
+                    else None,
+                },
             )
             assert adapter.take_mooncake_read_durations_ns("request") == ()
             for client in clients.values():

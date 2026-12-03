@@ -42,6 +42,29 @@ auto timed_get(BatchState& batch, Get get) {
   }
 }
 
+template <typename Client>
+auto batch_get_into(Client& client, const Request& req) {
+  // Older Mooncake SDKs still provide the enclosing GET latency.
+  if constexpr (requires { typename Client::BatchGetIntoTimings; }) {
+    typename Client::BatchGetIntoTimings timings;
+    auto save_timings = [&]() {
+      req.batch->read_stage_intervals_ns.emplace(
+          std::move(timings.batch_query), std::move(timings.batch_get));
+    };
+    try {
+      auto results = client.batch_get_into_with_timings(
+          req.keys, req.buf_ptrs, req.buf_lens, timings);
+      save_timings();
+      return results;
+    } catch (...) {
+      save_timings();
+      throw;
+    }
+  } else {
+    return client.batch_get_into(req.keys, req.buf_ptrs, req.buf_lens);
+  }
+}
+
 template <typename T>
 void ensure_batch_result_size(const std::vector<T>& results, size_t expected,
                               const char* op_name) {
@@ -182,7 +205,7 @@ void MooncakeConnector::do_batch_get(WorkerMooncakeConn& conn,
   }
 
   auto results = timed_get(*req.batch, [&]() {
-    return conn.client->batch_get_into(req.keys, req.buf_ptrs, req.buf_lens);
+    return batch_get_into(*conn.client, req);
   });
   ensure_batch_result_size(results, req.keys.size(), "batch_get_into");
 

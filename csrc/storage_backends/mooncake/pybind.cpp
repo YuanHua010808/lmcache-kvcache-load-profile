@@ -39,5 +39,8 @@ PYBIND11_MODULE(lmcache_mooncake, m) {
       .def("drain_completions_with_read_intervals",
            lmcache::connector::pybind_utils::bind_drain_completions<
                lmcache::connector::MooncakeConnector, true>())
+      .def("drain_completions_with_read_timings",
+           lmcache::connector::pybind_utils::bind_drain_completions<
+               lmcache::connector::MooncakeConnector, true, true>())
           LMCACHE_BIND_CONNECTOR_METHODS(lmcache::connector::MooncakeConnector);
 }

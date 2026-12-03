@@ -36,6 +36,7 @@ from lmcache.v1.distributed.internal_api import L2StoreResult
 from lmcache.v1.distributed.l2_adapters.base import (
     L2AdapterInterface,
     L2TaskId,
+    TimedLoadResult,
 )
 from lmcache.v1.memory_management import MemoryObj, TensorMemoryObj
 from lmcache.v1.platform import create_event_notifier
@@ -146,9 +147,9 @@ class NativeConnectorL2Adapter(L2AdapterInterface):
           -> list[tuple[int, bool, str, list[bool]|None]]
       - close()
 
-    A native client with read timing may also provide
-    drain_completions_with_read_intervals(), adding the GET intervals to each
-    completion tuple.
+    drain_completions_with_read_intervals() adds GET intervals to each
+    completion tuple. drain_completions_with_read_timings() also adds optional
+    BatchQuery and BatchGet intervals.
     """
 
     # Operation type tags for the pending-ops map
@@ -186,11 +187,15 @@ class NativeConnectorL2Adapter(L2AdapterInterface):
         """
         super().__init__(max_capacity_bytes=int(max_capacity_gb * (1024**3)))
         self._client = native_client
-        self._drain_completions = (
-            native_client.drain_completions_with_read_intervals
-            if hasattr(type(native_client), "drain_completions_with_read_intervals")
-            else native_client.drain_completions
-        )
+        client_type = type(native_client)
+        if hasattr(client_type, "drain_completions_with_read_timings"):
+            self._drain_completions = native_client.drain_completions_with_read_timings
+        elif hasattr(client_type, "drain_completions_with_read_intervals"):
+            self._drain_completions = (
+                native_client.drain_completions_with_read_intervals
+            )
+        else:
+            self._drain_completions = native_client.drain_completions
         self._client_fd: int = int(native_client.event_fd())
         self._type_name: str = type_name or type(native_client).__name__
         self._extra_status: dict[str, Any] = dict(extra_status or {})
@@ -214,9 +219,7 @@ class NativeConnectorL2Adapter(L2AdapterInterface):
         # Completed results (same pattern as MockL2Adapter)
         self._completed_stores: dict[L2TaskId, L2StoreResult] = {}
         self._completed_lookups: dict[L2TaskId, Bitmap] = {}
-        self._completed_loads: dict[
-            L2TaskId, tuple[Bitmap, list[tuple[int, int]] | None]
-        ] = {}
+        self._completed_loads: dict[L2TaskId, TimedLoadResult] = {}
 
         # Client-side lock tracking (refcount per key)
         self._locked_keys: dict[ObjectKey, int] = defaultdict(int)
@@ -378,6 +381,13 @@ class NativeConnectorL2Adapter(L2AdapterInterface):
         self, task_id: L2TaskId
     ) -> tuple[Bitmap, list[tuple[int, int]] | None] | None:
         """Consume the bitmap and native GET intervals together, once per task."""
+        result = self.query_load_result_with_read_timings(task_id)
+        return None if result is None else (result[0], result[1])
+
+    def query_load_result_with_read_timings(
+        self, task_id: L2TaskId
+    ) -> TimedLoadResult | None:
+        """Consume the bitmap and all available read timings for the task ID."""
         with self._lock:
             return self._completed_loads.pop(task_id, None)
 
@@ -602,6 +612,7 @@ class NativeConnectorL2Adapter(L2AdapterInterface):
                         self._completed_loads[task_id] = (
                             bitmap,
                             timing[0] if timing else None,
+                            timing[1] if len(timing) > 1 else None,
                         )
                         self._load_efd.notify()
 

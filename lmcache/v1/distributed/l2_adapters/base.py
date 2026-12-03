@@ -28,6 +28,9 @@ from lmcache.v1.mp_observability.event_bus import get_event_bus
 logger = init_logger(__name__)
 
 L2TaskId = int
+ReadIntervals = list[tuple[int, int]]
+ReadStageIntervals = tuple[ReadIntervals, ReadIntervals]
+TimedLoadResult = tuple["Bitmap", ReadIntervals | None, ReadStageIntervals | None]
 
 
 _EMPTY_BY_CACHE_SALT: Mapping[str, int] = MappingProxyType({})
@@ -367,6 +370,22 @@ class L2AdapterInterface(ABC):
         """
         result = self.query_load_result(task_id)
         return None if result is None else (result, None)
+
+    def query_load_result_with_read_timings(
+        self, task_id: L2TaskId
+    ) -> TimedLoadResult | None:
+        """Consume a completed load with optional GET and stage intervals.
+
+        Args:
+            task_id: ID returned by submit_load_task.
+
+        Returns:
+            None until a result is available. A result contains the bitmap,
+            GET intervals, and a pair of BatchQuery and BatchGet intervals.
+            None in a timing slot means that measurement is unavailable.
+        """
+        result = self.query_load_result_with_read_intervals(task_id)
+        return None if result is None else (*result, None)
 
     #####################
     # Listener Interface

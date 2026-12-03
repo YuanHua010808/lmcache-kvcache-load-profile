@@ -325,6 +325,13 @@ field as ``Mooncake read (ms)``. It covers the Mooncake client GET calls used
 during prefetch. The snapshot reports zero when no GET ran and uses null when
 the duration could not be measured.
 
+With a Mooncake SDK that exposes stage timings, the same entry includes
+``mooncake_batch_query_ns`` for replica lookup within GET and
+``mooncake_batch_get_ns`` for the MEMORY and DISK ``BatchGet`` calls. The report
+shows both values in milliseconds. The LOCAL_DISK offload path and DISK
+buffer scatter are covered by the total GET time. A single-key fallback or
+an older SDK leaves the stage timings unavailable.
+
 The ``model_name`` and ``cache_salt`` attributes are captured at lookup
 time from ``IPCCacheServerKey`` so dashboards can compute per-model or
 per-tenant hit rate. ``cache_salt`` can be high-cardinality (one entry

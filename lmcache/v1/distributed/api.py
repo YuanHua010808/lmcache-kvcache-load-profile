@@ -586,6 +586,10 @@ class PrefetchResult:
     """All L2 loads for this task came from the Mooncake Store."""
     mooncake_read_ns: int | None = None
     """Union of Mooncake GET intervals on this server, if observed."""
+    mooncake_batch_query_ns: int | None = None
+    """Union of BatchQuery intervals inside those GET calls."""
+    mooncake_batch_get_ns: int | None = None
+    """Union of BatchGet intervals inside those GET calls."""
 
     _l1_hit_count: int = field(init=False, repr=False, compare=False)
     _l2_hit_count: int = field(init=False, repr=False, compare=False)
