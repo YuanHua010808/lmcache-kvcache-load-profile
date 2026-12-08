@@ -9,7 +9,7 @@ nvtx
 prometheus_client >= 0.18.0
 psutil
 pyyaml
-pyzmq >= 25.0.0
+pyzmq >= 27.3.0
 redis
 safetensors
 setuptools>=77.0.3,<81.0.0
