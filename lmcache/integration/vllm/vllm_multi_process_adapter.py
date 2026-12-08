@@ -34,6 +34,7 @@ from lmcache.utils import (
     init_logger,
 )
 from lmcache.v1.gpu_connector.utils import LayoutHints
+from lmcache.v1.kv_load_profile import mark as mark_kv_load
 from lmcache.v1.multiprocess.custom_types import (
     KV_EVENT_CAPABILITY,
     KV_EVENT_KIND_REMOVED,
@@ -910,6 +911,7 @@ class LMCacheMPSchedulerAdapter:
             request_configs=request_configs,
         ).no_worker_id_version()
 
+        mark_kv_load("lookup_submit", request_id=request_id, tokens=aligned_end)
         futures: dict[str, MessagingFuture[None]] = {
             url: self.req_clients[url].lookup(key, self.tp_size)
             for url in self._server_urls
@@ -1105,6 +1107,9 @@ class LMCacheMPSchedulerAdapter:
 
         token_count = min_chunks * self.lmcache_tokens_per_chunk
 
+        mark_kv_load(
+            "lookup_result", request_id=request_id, hit_tokens=token_count
+        )
         self._finished_lookup_results[request_id] = token_count
         return token_count
 
@@ -1984,6 +1989,12 @@ class LMCacheMPWorkerAdapter:
             self.error_block_ids.update(op.flat_block_ids)
             self._failed_request_ids.add(request_id)
             self._dropped_retrieves.add(request_id)
+            mark_kv_load(
+                "retrieve_dropped",
+                request_id=request_id,
+                rank=self.worker_id,
+                instance_id=self.instance_id,
+            )
             return
 
         assert op.token_ids is not None
@@ -2000,6 +2011,12 @@ class LMCacheMPWorkerAdapter:
                 "Transfer context is not initialized. "
                 "Call register_kv_caches() before submitting retrieve requests."
             )
+        mark_kv_load(
+            "retrieve_submit",
+            request_id=request_id,
+            rank=self.worker_id,
+            instance_id=self.instance_id,
+        )
         future = self.transfer_ctx.submit_retrieve(
             request_id,
             key,
@@ -2221,7 +2238,13 @@ class LMCacheMPWorkerAdapter:
 
             r_result = r_future.result(timeout=60)
             finished_retrieves.add(request_id)
-
+            mark_kv_load(
+                "retrieve_worker_done",
+                request_id=request_id,
+                rank=self.worker_id,
+                instance_id=self.instance_id,
+                success=bool(r_result),
+            )
             if not r_result:
                 self.error_block_ids.update(r_block_ids)
                 self._failed_request_ids.add(request_id)

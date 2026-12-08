@@ -19,6 +19,7 @@ from lmcache.v1.distributed.api import (
     ipc_key_to_object_keys,
 )
 from lmcache.v1.distributed.bitmap_ops.fold import fold_unfold_grouped
+from lmcache.v1.kv_load_profile import mark as mark_kv_load
 from lmcache.v1.mp_observability.event import Event, EventType
 from lmcache.v1.mp_observability.otel_init import register_gauge
 from lmcache.v1.multiprocess.custom_types import IPCCacheServerKey, PrefetchLookupResult
@@ -162,6 +163,7 @@ class LookupModule:
             key: Cache key with request_id embedded.
             tp_size: Legacy wire field; ignored (kept for payload arity).
         """
+        mark_kv_load("lookup_handler_start", request_id=key.request_id)
         model_name, world_size = key.model_name, key.world_size
         self._ctx.event_bus.publish(
             Event(
@@ -203,9 +205,11 @@ class LookupModule:
 
         num_kv_readers = key.require_num_kv_readers()
 
+        mark_kv_load("lookup_hash_start", request_id=key.request_id)
         chunk_hashes = self._ctx.token_hasher.compute_chunk_hashes(
             list(key.token_ids), end=key.end
         )
+        mark_kv_load("lookup_hash_end", request_id=key.request_id)
         if not chunk_hashes:
             self._register_prefetch_job(
                 _PrefetchJob(
@@ -302,6 +306,10 @@ class LookupModule:
         handle = self._ctx.storage_manager.submit_prefetch_task(
             spec,
             external_request_id=key.request_id,
+        )
+        mark_kv_load(
+            "prefetch_job", request_id=key.request_id,
+            prefetch_id=handle.prefetch_request_id,
         )
         self._register_prefetch_job(
             _PrefetchJob(
@@ -610,6 +618,16 @@ class LookupModule:
         with self._prefetch_job_lock:
             self._prefetch_jobs.pop(job.request_id, None)
 
+        mark_kv_load(
+            "prefetch_result_observed",
+            request_id=job.request_id,
+            prefetch_id=job.handle.prefetch_request_id,
+            l1_hit_chunks=l1_chunks,
+            l2_hit_chunks=l2_chunks,
+            mooncake_read_ns=result.mooncake_read_ns,
+            mooncake_batch_query_ns=result.mooncake_batch_query_ns,
+            mooncake_batch_get_ns=result.mooncake_batch_get_ns,
+        )
         return PrefetchLookupResult(
             found_count,
             l1_chunks,

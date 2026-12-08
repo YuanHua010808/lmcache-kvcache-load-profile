@@ -5,8 +5,10 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 // Third Party
@@ -243,7 +245,12 @@ void MooncakeConnector::do_batch_set(WorkerMooncakeConn& conn,
 
 void MooncakeConnector::do_batch_exists(WorkerMooncakeConn& conn,
                                         const Request& req) {
-  auto results = conn.client->batchIsExist(req.keys);
+  static const bool profile_lookup = [] {
+    const char* value = std::getenv("VLLM_PREFILL_LATENCY");
+    return value != nullptr && std::string_view(value) == "1";
+  }();
+  auto exists = [&]() { return conn.client->batchIsExist(req.keys); };
+  auto results = profile_lookup ? timed_get(*req.batch, exists) : exists();
   ensure_batch_result_size(results, req.keys.size(), "batchIsExist");
 
   for (size_t i = 0; i < results.size(); ++i) {

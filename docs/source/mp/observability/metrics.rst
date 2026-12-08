@@ -332,6 +332,24 @@ shows both values in milliseconds. The LOCAL_DISK offload path and DISK
 buffer scatter are covered by the total GET time. A single-key fallback or
 an older SDK leaves the stage timings unavailable.
 
+For a request timeline, set ``VLLM_PREFILL_LATENCY=1`` in both vLLM and
+the MP server environments and collect the INFO records prefixed
+``KV_LOAD_PROFILE``. Match ``lookup_submit`` and ``scheduler_receive_done``
+by ``request_id`` on the engine host. Match server prefetch records to the
+request through ``prefetch_job`` using the server's host, PID and prefetch ID.
+Match native lookup and load records by adapter ID and task ID in that
+process. ``call_intervals_ns`` contains the native SDK call bounds for
+existence checks or GETs, according to the record's stage.
+
+For LMCache-driven device transfers, match worker and server retrieve records
+by request and instance ID. In a device profiler trace collected in the MP
+server process, use ``lmcache_h2d/<transfer_key>/<object_group>`` ranges to
+find the device copy and paged-KV kernels. The host
+``retrieve_completion_event_enqueued`` record indicates when the event was
+queued. ``retrieve_worker_done`` indicates when the worker observed completion.
+Use the device trace to measure execution time and compare host timestamps
+only within the same clock domain.
+
 The ``model_name`` and ``cache_salt`` attributes are captured at lookup
 time from ``IPCCacheServerKey`` so dashboards can compute per-model or
 per-tenant hit rate. ``cache_salt`` can be high-cardinality (one entry

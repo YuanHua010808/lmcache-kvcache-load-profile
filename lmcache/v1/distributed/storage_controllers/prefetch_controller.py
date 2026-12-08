@@ -60,6 +60,7 @@ from lmcache.v1.distributed.storage_controllers.utils import (
     L2AdapterDescriptor,
     MapState,
 )
+from lmcache.v1.kv_load_profile import mark as mark_kv_load
 from lmcache.v1.mp_observability.event import Event, EventType
 from lmcache.v1.mp_observability.event_bus import get_event_bus
 from lmcache.v1.mp_observability.otel_init import register_gauge
@@ -610,9 +611,12 @@ class PrefetchController(StorageControllerInterface):
             request_id = self._next_request_id
             self._next_request_id += 1
 
+        mark_kv_load("prefetch_enqueue", prefetch_id=request_id)
         if skip_l2 or not self._l2_adapters:
             request = _build_request(request_id, spec)
+            mark_kv_load("l1_lookup_start", prefetch_id=request_id)
             self._lock_l1_keys(request)
+            mark_kv_load("l1_lookup_end", prefetch_id=request_id)
             self._plan_load(request, {})
             self._finish_request(request)
             return request_id
@@ -1055,7 +1059,9 @@ class PrefetchController(StorageControllerInterface):
         request = _build_request(request_id, spec)
         self._in_flight_requests[request_id] = request
         flattened_keys = request.get_flattened_keys()
+        mark_kv_load("l1_lookup_start", prefetch_id=request_id)
         self._lock_l1_keys(request)
+        mark_kv_load("l1_lookup_end", prefetch_id=request_id)
 
         # Submit lookup requests to L2 adapters that are not draining.
         active_adapters = {
@@ -1075,6 +1081,11 @@ class PrefetchController(StorageControllerInterface):
                 flattened_keys, spec.group_layout_descs
             )
             request.inflight_lookup_tasks[adapter_idx] = task_id
+            mark_kv_load(
+                "l2_lookup_submitted", prefetch_id=request_id,
+                adapter_index=adapter_idx, task_id=task_id,
+                adapter_id=id(self._l2_adapters[adapter_idx]),
+            )
 
         # No live L2 adapter: serve from L1 alone, on this thread. The
         # request was registered before locking so a failed start can be
@@ -1216,6 +1227,11 @@ class PrefetchController(StorageControllerInterface):
 
             # Remove the completed lookup task from inflight_lookup_tasks
             del request.inflight_lookup_tasks[adapter_idx]
+            mark_kv_load(
+                "l2_lookup_observed", prefetch_id=request.request_id,
+                adapter_index=adapter_idx, task_id=task_id,
+                adapter_id=id(self._l2_adapters[adapter_idx]),
+            )
 
     # =========================================================================
     # Load phase
@@ -1247,6 +1263,7 @@ class PrefetchController(StorageControllerInterface):
         reserved_objs: dict[ObjectKey, "MemoryObj"] = {}
         num_failed_reservations = 0
 
+        mark_kv_load("l1_reserve_start", prefetch_id=request.request_id)
         cells_by_l1, retain = self._build_l1_allocation_plans(request)
         for l1_idx, cells in cells_by_l1.items():
             success, objs, l1_failed_count = _reserve_l1_cells(
@@ -1272,6 +1289,10 @@ class PrefetchController(StorageControllerInterface):
                             reserved_objs.pop(key, None)
                         l1_reserved_keys[l1_idx] = grid & kept
         states.l1_reserved_keys = l1_reserved_keys
+        mark_kv_load(
+            "l1_reserve_end", prefetch_id=request.request_id,
+            failed_count=num_failed_reservations,
+        )
 
         # Steps 4 and 5 only matter when some reservation failed; otherwise the
         # L2 plan is fully reserved and the replan would return the same plan.
@@ -1334,6 +1355,11 @@ class PrefetchController(StorageControllerInterface):
             # Groups may differ in object size, so sum per object.
             total_bytes = sum(obj.get_size() for obj in objects)
             request.load_bytes_by_adapter[l2_idx] = total_bytes
+            mark_kv_load(
+                "l2_load_submitted", prefetch_id=request.request_id,
+                adapter_index=l2_idx, task_id=task_id, requested_bytes=total_bytes,
+                adapter_id=id(self._l2_adapters[l2_idx]),
+            )
             self._event_bus.publish(
                 Event(
                     event_type=EventType.L2_LOAD_TASK_SUBMITTED,
@@ -1502,6 +1528,12 @@ class PrefetchController(StorageControllerInterface):
             del states.l2_locked_keys[adapter_idx]
             del request.inflight_load_tasks[adapter_idx]
             request.load_bytes_by_adapter.pop(adapter_idx, None)
+            mark_kv_load(
+                "l1_load_ready", prefetch_id=request.request_id,
+                adapter_index=adapter_idx, task_id=task_id,
+                adapter_id=id(self._l2_adapters[adapter_idx]),
+                loaded_keys=len(loaded_keys), failed_keys=len(failed_keys),
+            )
 
             self._event_bus.publish(
                 Event(
@@ -1638,6 +1670,7 @@ class PrefetchController(StorageControllerInterface):
         self, request: InFlightPrefetchRequest, result: PrefetchResult
     ) -> None:
         """Store the request's result and wake any waiter."""
+        mark_kv_load("prefetch_publish", prefetch_id=request.request_id)
         with self._prefetch_results_lock:
             self._completed_results[request.request_id] = result
             # Wake any WAIT_PREFETCH_STATUS handler blocked on this result.

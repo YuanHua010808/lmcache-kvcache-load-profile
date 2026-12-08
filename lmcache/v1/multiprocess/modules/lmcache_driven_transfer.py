@@ -2,10 +2,14 @@
 """LMCache-driven KV cache transfer operations for the MPCacheServer."""
 
 # Standard
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Sequence
 import threading
 import time
+
+# Third Party
+from torch.profiler import record_function
 
 # First Party
 from lmcache import torch_dev
@@ -21,6 +25,8 @@ from lmcache.v1.distributed.api import (
 from lmcache.v1.distributed.storage_manager import L1WriteCompletion
 from lmcache.v1.gpu_connector.utils import LayoutHints
 from lmcache.v1.kv_layer_groups import ObjectGroupInfo
+from lmcache.v1.kv_load_profile import enabled as kv_load_profile_enabled
+from lmcache.v1.kv_load_profile import mark as mark_kv_load
 from lmcache.v1.memory_management import MemoryObj
 from lmcache.v1.mp_observability.event import Event, EventType, next_transfer_key
 from lmcache.v1.multiprocess.custom_types import (
@@ -886,6 +892,9 @@ class LMCacheDrivenTransferModule(InstanceLivenessTarget):
             RuntimeError: If the backend does not support IPC event handles.
         """
         st = time.perf_counter()
+        mark_kv_load(
+            "retrieve_handler_start", request_id=key.request_id, instance_id=instance_id
+        )
 
         entry = self.get_and_touch_context_entry(instance_id)
         if entry is None:
@@ -1049,23 +1058,38 @@ class LMCacheDrivenTransferModule(InstanceLivenessTarget):
                     total_bytes += sum(mo.get_size() for mo in window_objs)
                     # None-pad the skipped prefix so block-id slicing is unchanged.
                     memory_objs: list[MemoryObj | None] = [None] * skip + window_objs
-                    transfer_kv_per_object_group(
-                        cache_context,
-                        block_ids_per_group_gpu,
-                        memory_objs,
-                        object_group_id=obj_group_id,
-                        batch_size=cache_context.max_batch_size,
-                        skip_first_n_tokens=skip_first_n_tokens,
-                        direction=lmcache_native.TransferDirection.H2D,
-                        transfer_key=transfer_key,
-                        block_ids_host=gpu_block_ids,
+                    profile_range = (
+                        record_function(f"lmcache_h2d/{transfer_key}/{obj_group_id}")
+                        if kv_load_profile_enabled
+                        else nullcontext()
                     )
+                    with profile_range:
+                        transfer_kv_per_object_group(
+                            cache_context,
+                            block_ids_per_group_gpu,
+                            memory_objs,
+                            object_group_id=obj_group_id,
+                            batch_size=cache_context.max_batch_size,
+                            skip_first_n_tokens=skip_first_n_tokens,
+                            direction=lmcache_native.TransferDirection.H2D,
+                            transfer_key=transfer_key,
+                            block_ids_host=gpu_block_ids,
+                        )
                     prefetched_keys.extend(in_window_keys)
             except Exception:
                 logger.exception("Cannot retrieve keys due to exception")
                 retrieve_succeeded = False
             finally:
                 event_backend.record_event(event, cache_context.stream)
+                mark_kv_load(
+                    "retrieve_completion_event_enqueued",
+                    request_id=key.request_id,
+                    instance_id=instance_id,
+                    transfer_key=transfer_key,
+                    device=str(cache_context.device),
+                    bytes=total_bytes,
+                    success=retrieve_succeeded,
+                )
                 if retained_keys:
                     submit_callback_to_stream(
                         cache_context.cupy_stream,

@@ -38,6 +38,7 @@ from lmcache.v1.distributed.l2_adapters.base import (
     L2TaskId,
     TimedLoadResult,
 )
+from lmcache.v1.kv_load_profile import mark as mark_kv_load
 from lmcache.v1.memory_management import MemoryObj, TensorMemoryObj
 from lmcache.v1.platform import create_event_notifier
 
@@ -330,6 +331,10 @@ class NativeConnectorL2Adapter(L2AdapterInterface):
                 len(keys),
                 list(keys),
             )
+        mark_kv_load(
+            "native_lookup_submitted", adapter_id=id(self), task_id=task_id,
+            future_id=future_id, key_count=len(keys),
+        )
 
         return task_id
 
@@ -370,6 +375,10 @@ class NativeConnectorL2Adapter(L2AdapterInterface):
                 len(keys),
                 list(keys),
             )
+        mark_kv_load(
+            "native_load_submitted", adapter_id=id(self), task_id=task_id,
+            future_id=future_id, key_count=len(keys),
+        )
 
         return task_id
 
@@ -556,6 +565,19 @@ class NativeConnectorL2Adapter(L2AdapterInterface):
                         num_keys,
                         lookup_keys,
                     ) = entry
+
+                    if op_type in (self._OP_LOOKUP, self._OP_LOAD):
+                        mark_kv_load(
+                            "native_lookup_done"
+                            if op_type == self._OP_LOOKUP
+                            else "native_load_done",
+                            adapter_id=id(self),
+                            task_id=task_id,
+                            future_id=fid,
+                            success=ok,
+                            call_intervals_ns=timing[0] if timing else None,
+                            get_stage_intervals_ns=timing[1] if len(timing) > 1 else None,
+                        )
 
                     if op_type == self._OP_STORE:
                         store_info = self._pending_store_sizes.pop(fid, None)
